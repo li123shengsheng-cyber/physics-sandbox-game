@@ -1,4 +1,4 @@
-// Tumbleworks — every knob the game turns on, kept in one file so tuning
+// Tumbleworks — all the tuning knobs in one place, so balancing the game
 // never means hunting through the simulation. The playfield is a fixed
 // 1280 by 720 logical space; the renderer stretches it to fit the window,
 // so none of these numbers care about the screen you play on.
@@ -32,61 +32,25 @@ export const BALLOON = { radius: 26, lift: 6.0, damping: 0.90, rise: 3.5 };
 export const PARTICLE_MAX = 400;
 
 export const TOOLS = [
-  {
-    id: 'beam', key: '1', label: 'Beam',
-    hint: 'Drag to lay a wooden beam',
-  },
-  {
-    id: 'plank', key: '2', label: 'Plank',
-    hint: 'Drag to lay a wide plank',
-  },
-  {
-    id: 'ball', key: '3', label: 'Ball',
-    hint: 'Click to drop a steel ball',
-  },
-  {
-    id: 'box', key: '4', label: 'Crate',
-    hint: 'Click to drop a wooden crate',
-  },
-  {
-    id: 'spring', key: '5', label: 'Spring',
-    hint: 'Drag between two points to spring them',
-  },
-  {
-    id: 'rope', key: '6', label: 'Rope',
-    hint: 'Drag to tie two points with rope',
-  },
-  {
-    id: 'bomb', key: '7', label: 'Boom',
-    hint: 'Click to blast everything nearby',
-  },
-  {
-    id: 'grab', key: '8', label: 'Grab',
-    hint: 'Drag any part around',
-  },
-  {
-    id: 'balloon', key: '9', label: 'Balloon',
-    hint: 'Click to drop a balloon that floats up',
-  },
-  {
-    id: 'erase', key: 'e', label: 'Erase',
-    hint: 'Click a part to remove it',
-  },
-  {
-    id: 'wind', key: '0', label: 'Wind',
-    hint: 'Hold and drag to blow a gust',
-  },
-  {
-    id: 'wheel', key: 'w', label: 'Wheel',
-    hint: 'Click to drop a rolling wheel',
-  },
+  { id: 'beam', key: '1', label: 'Beam', hint: 'Drag to lay a wooden beam' },
+  { id: 'plank', key: '2', label: 'Plank', hint: 'Drag to lay a wide plank' },
+  { id: 'ball', key: '3', label: 'Ball', hint: 'Click to drop a steel ball' },
+  { id: 'box', key: '4', label: 'Crate', hint: 'Click to drop a wooden crate' },
+  { id: 'spring', key: '5', label: 'Spring', hint: 'Drag between two points to spring them' },
+  { id: 'rope', key: '6', label: 'Rope', hint: 'Drag to tie two points with rope' },
+  { id: 'bomb', key: '7', label: 'Boom', hint: 'Click to blast everything nearby' },
+  { id: 'grab', key: '8', label: 'Grab', hint: 'Drag any part around' },
+  { id: 'balloon', key: '9', label: 'Balloon', hint: 'Click to drop a balloon that floats up' },
+  { id: 'erase', key: 'e', label: 'Erase', hint: 'Click a part to remove it' },
+  { id: 'wind', key: '0', label: 'Wind', hint: 'Hold and drag to blow a gust' },
+  { id: 'wheel', key: 'w', label: 'Wheel', hint: 'Click to drop a rolling wheel' },
 ];
 
 // What one use of each tool costs. Tools missing from this table — grab,
 // erase, wind — are free. Bombs are free too: demolition is the reward.
 export const COSTS = {
-  beam: 2, plank: 3, ball: 4, box: 6, spring: 2,
-  rope: 1, bomb: 0, wheel: 5, balloon: 8,
+  beam: 2, plank: 3, ball: 4, box: 6,
+  spring: 2, rope: 1, bomb: 0, wheel: 5, balloon: 8,
 };
 
 // Total budget for one build. Spending past this is refused, not allowed
@@ -94,24 +58,16 @@ export const COSTS = {
 export const BUDGET = 120;
 
 export const GOALS = [
-  {
-    id: 'tower', label: 'Tower: reach the star line',
-    target: 300, kind: 'height',
-  },
-  {
-    id: 'bridge', label: 'Bridge: span the gap',
-    target: 1, kind: 'bridge',
-  },
-  {
-    id: 'castle', label: 'Castle: knock every block down',
-    target: 1, kind: 'castle',
-  },
+  { id: 'tower', label: 'Tower: reach the star line', target: 300, kind: 'height' },
+  { id: 'bridge', label: 'Bridge: span the gap', target: 1, kind: 'bridge' },
+  { id: 'castle', label: 'Castle: knock every block down', target: 1, kind: 'castle' },
 ];
 
 // Every colour the renderer uses, so the look can be retuned in one place.
 export const PALETTE = {
   // Sky and ground.
-  skyTop: '#2b4a6f', skyBottom: '#8fb8d8',
+  skyTop: '#2b4a6f',
+  skyBottom: '#8fb8d8',
   ground: '#5d4a33', groundTop: '#7a6242', cliff: '#6b5a44',
   // Wood and steel.
   beam: '#c98f4a', beamEdge: '#8a5f2a', plank: '#d9a75e',

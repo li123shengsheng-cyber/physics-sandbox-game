@@ -1,75 +1,83 @@
-// Tumbleworks — all sound is synthesised live with the Web Audio API, so
-// the game ships no audio files at all. A thud lands when something heavy
-// hits, the boom is real filtered noise rather than a plain sawtooth, and
-// a woody crack warns when a beam snaps under strain — an overloaded tower
-// tells you by ear as well as by glow.
+// Tumbleworks — every sound is made live with the Web Audio API, so the
+// game ships no audio files at all. Heavy landings get a thud, the boom
+// is real filtered noise rather than a plain sawtooth, and a woody crack
+// warns when a beam snaps under strain — an overloaded tower tells you
+// by ear as well as by glow.
 
-let audioCtx = null;
-let sharedNoise = null;
+let ctxSingleton = null;
+let cachedNoise = null;
 
 // Get (or wake) the shared audio context. Browsers start audio suspended
 // until the player interacts, so the first gesture resumes it.
 export function ensureAudio() {
-  if (audioCtx) {
-    if (audioCtx.state === 'suspended') audioCtx.resume();
-    return audioCtx;
+  if (ctxSingleton === null) {
+    try {
+      const AudioCtor = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtor) ctxSingleton = new AudioCtor();
+    } catch {
+      ctxSingleton = null;
+    }
+    return ctxSingleton;
   }
-  try {
-    const Ctor = window.AudioContext || window.webkitAudioContext;
-    audioCtx = Ctor ? new Ctor() : null;
-  } catch {
-    audioCtx = null;
-  }
-  return audioCtx;
+  if (ctxSingleton.state === 'suspended') ctxSingleton.resume();
+  return ctxSingleton;
+}
+
+// Fade a gain node from `gain` down to near-silence over `dur` seconds.
+function shapeGain(actx, amp, gain, dur) {
+  amp.gain.setValueAtTime(gain, actx.currentTime);
+  amp.gain.exponentialRampToValueAtTime(0.001, actx.currentTime + dur);
 }
 
 // One short oscillator note with a decaying envelope.
 function tone(freq, dur, type = 'sine', gain = 0.08) {
-  const c = ensureAudio();
-  if (!c) return;
-  const osc = c.createOscillator();
-  const amp = c.createGain();
+  const actx = ensureAudio();
+  if (!actx) return;
+  const osc = actx.createOscillator();
+  const amp = actx.createGain();
   osc.type = type;
   osc.frequency.value = freq;
-  amp.gain.setValueAtTime(gain, c.currentTime);
-  amp.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
-  osc.connect(amp).connect(c.destination);
+  shapeGain(actx, amp, gain, dur);
+  osc.connect(amp).connect(actx.destination);
   osc.start();
-  osc.stop(c.currentTime + dur);
+  osc.stop(actx.currentTime + dur);
 }
 
 // One second of white noise, built once and reused by the boom and the crack.
-function noiseSamples(c) {
-  if (sharedNoise) return sharedNoise;
-  const buf = c.createBuffer(1, c.sampleRate, c.sampleRate);
+function noiseSamples(actx) {
+  if (cachedNoise) return cachedNoise;
+  const buf = actx.createBuffer(1, actx.sampleRate, actx.sampleRate);
   const data = buf.getChannelData(0);
-  for (let i = 0; i < data.length; i += 1) data[i] = Math.random() * 2 - 1;
-  sharedNoise = buf;
+  let i = 0;
+  while (i < data.length) {
+    data[i] = Math.random() * 2 - 1;
+    i += 1;
+  }
+  cachedNoise = buf;
   return buf;
 }
 
 // A burst of filtered noise: low-passed for a boom, band-passed for a crack.
 function noiseHit(dur, filterFreq, type, gain) {
-  const c = ensureAudio();
-  if (!c) return;
-  const src = c.createBufferSource();
-  src.buffer = noiseSamples(c);
-  const filter = c.createBiquadFilter();
+  const actx = ensureAudio();
+  if (!actx) return;
+  const src = actx.createBufferSource();
+  src.buffer = noiseSamples(actx);
+  const filter = actx.createBiquadFilter();
   filter.type = type;
   filter.frequency.value = filterFreq;
-  const amp = c.createGain();
-  amp.gain.setValueAtTime(gain, c.currentTime);
-  amp.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
-  src.connect(filter).connect(amp).connect(c.destination);
+  const amp = actx.createGain();
+  shapeGain(actx, amp, gain, dur);
+  src.connect(filter).connect(amp).connect(actx.destination);
   src.start();
-  src.stop(c.currentTime + dur);
+  src.stop(actx.currentTime + dur);
 }
 
 // A soft thud when a heavy part lands or two parts collide hard.
 export function playThud(strength = 1) {
-  const pitch = 90 + strength * 40;
-  const loud = Math.min(0.15, 0.05 * strength);
-  tone(pitch, 0.12, 'triangle', loud);
+  const loud = strength * 0.05;
+  const volume = loud > 0.15 ? 0.15 : loud;
+  tone(90 + strength * 40, 0.12, 'triangle', volume);
 }
 
 // A click when a part is placed.
@@ -77,8 +85,11 @@ export function playPlace() { tone(520, 0.07, 'square', 0.05); }
 
 // A low boom for the blast tool: a sub-bass tone under a noise burst.
 export function playBoom() {
-  tone(55, 0.5, 'sawtooth', 0.18);
-  tone(38, 0.7, 'sine', 0.2);
+  const tones = [
+    [55, 0.5, 'sawtooth', 0.18],
+    [38, 0.7, 'sine', 0.2],
+  ];
+  for (const [freq, dur, type, gain] of tones) tone(freq, dur, type, gain);
   noiseHit(0.4, 320, 'lowpass', 0.25);
 }
 
@@ -90,7 +101,13 @@ export function playSnap() {
 
 // A bright rising chime when a goal is completed.
 export function playGoal() {
-  tone(660, 0.12, 'sine', 0.09);
-  setTimeout(() => tone(880, 0.16, 'sine', 0.09), 110);
-  setTimeout(() => tone(1320, 0.22, 'sine', 0.08), 220);
+  const chime = [
+    [660, 0.12, 0, 0.09],
+    [880, 0.16, 110, 0.09],
+    [1320, 0.22, 220, 0.08],
+  ];
+  for (const [freq, dur, delay, gain] of chime) {
+    if (delay === 0) tone(freq, dur, 'sine', gain);
+    else setTimeout(() => tone(freq, dur, 'sine', gain), delay);
+  }
 }

@@ -27,7 +27,7 @@ fitCanvas();
 const world = createWorld(seed);
 let screen = SCREEN_TITLE;
 let mouse = { x: 0, y: 0, down: false };
-let last = performance.now();
+let prevStamp = performance.now();
 let acc = 0;
 let goalsSeen = 0;
 
@@ -35,29 +35,38 @@ let goalsSeen = 0;
 // finished goal chimes. Called after each batch of world steps.
 function soundEvents() {
   if (world.physics.snapped.length > 0) playSnap();
-  const done = Object.values(world.goalsDone).filter(Boolean).length;
-  if (done > goalsSeen) playGoal();
-  goalsSeen = done;
+  const finished = countFinished(world);
+  if (finished > goalsSeen) playGoal();
+  goalsSeen = finished;
+}
+
+function countFinished(world) {
+  return Object.values(world.goalsDone).reduce((n, met) => n + (met ? 1 : 0), 0);
+}
+
+// Refresh the status line under the canvas after a play frame.
+function updateStatus() {
+  status.textContent = `Score ${world.score} (best ${world.best}). ${countFinished(world)} of 3 goals done, `
+    + `${world.stats.parts} parts built, budget ${world.spent}.`;
 }
 
 function tick(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
+  const dt = Math.min(0.1, (now - prevStamp) / 1000);
+  prevStamp = now;
   if (screen !== SCREEN_TITLE) {
     acc += dt;
-    while (acc >= STEP) {
-      stepWorld(world, STEP);
-      acc -= STEP;
-    }
+    for (; acc >= STEP; acc -= STEP) stepWorld(world, STEP);
     soundEvents();
   }
   renderWorld(ctx, canvas, world, screen, mouse);
-  if (screen === SCREEN_PLAY) {
-    const done = Object.values(world.goalsDone).filter(Boolean).length;
-    status.textContent = `Score ${world.score} (best ${world.best}). ${done} of 3 goals done, `
-      + `${world.stats.parts} parts built, budget ${world.spent}.`;
-  }
+  if (screen === SCREEN_PLAY) updateStatus();
   requestAnimationFrame(tick);
+}
+
+// Run the staged scene forward a fixed number of seconds, step by step.
+function runForward(world, seconds) {
+  const total = Math.round(seconds / STEP);
+  for (let i = 0; i < total; i += 1) stepWorld(world, STEP);
 }
 
 if (shotName) {
@@ -65,8 +74,7 @@ if (shotName) {
   // steps, draw one frame and stop — the same seed always gives the same shot.
   const staged = stageShot(shotName, world);
   screen = staged.screen;
-  const total = Math.round(staged.seconds / STEP);
-  for (let i = 0; i < total; i += 1) stepWorld(world, STEP);
+  runForward(world, staged.seconds);
   fitCanvas();
   renderWorld(ctx, canvas, world, screen, mouse);
   // Paint once more on the next animation frame so the compositor picks up

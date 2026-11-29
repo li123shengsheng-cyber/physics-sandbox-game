@@ -15,12 +15,14 @@ import {
 import { ensureAudio, playPlace, playBoom } from './audio.js';
 
 // Client (screen) coordinates into field coordinates, clamped to the field.
+const clampToField = (v, max) => (v < 0 ? 0 : v > max ? max : v);
+
 function screenToField(canvas, clientX, clientY) {
   const rect = canvas.getBoundingClientRect();
-  const { s, ox, oy } = fitScale(canvas);
-  const x = (clientX - rect.left - ox) / s;
-  const y = (clientY - rect.top - oy) / s;
-  return { x: Math.max(0, Math.min(FIELD.width, x)), y: Math.max(0, Math.min(FIELD.height, y)) };
+  const { s: scale, ox: offX, oy: offY } = fitScale(canvas);
+  const rawX = (clientX - rect.left - offX) / scale;
+  const rawY = (clientY - rect.top - offY) / scale;
+  return { x: clampToField(rawX, FIELD.width), y: clampToField(rawY, FIELD.height) };
 }
 
 // Wire up canvas + keyboard input for a live game. Returns the mouse tracker.
@@ -82,6 +84,33 @@ export function attachInput(canvas, world, onFirstClick) {
   canvas.addEventListener('pointerup', up);
   canvas.addEventListener('pointercancel', up);
 
+  // One-shot keyboard actions, by key. Tool keys are handled before this
+  // table, so 'e' never reaches it — it picks the Erase tool instead.
+  const KEY_ACTIONS = {
+    ' ': (e) => {
+      e.preventDefault();
+      togglePause(world);
+    },
+    h: () => {
+      world.helpOpen = !world.helpOpen;
+    },
+    c: () => clearBuilt(world),
+    u: () => undoLast(world),
+    // Escape drops whatever drag or grab is in progress, no harm done.
+    Escape: () => {
+      world.helpOpen = false;
+      world.dragStart = null;
+      world.dragCurrent = null;
+      world.grabbed = null;
+      world.windFrom = null;
+    },
+    g: () => {
+      world.physics.gravity = world.physics.gravity > 0 ? -900 : 1500;
+      world.message = world.physics.gravity < 0 ? 'Gravity flipped!' : 'Gravity normal';
+      world.messageAge = 0;
+    },
+  };
+
   window.addEventListener('keydown', (e) => {
     if (e.repeat) return;
     const tool = TOOLS.find((entry) => entry.key === e.key.toLowerCase());
@@ -89,29 +118,8 @@ export function attachInput(canvas, world, onFirstClick) {
       setTool(world, tool.id);
       return;
     }
-    if (e.key === ' ') {
-      e.preventDefault();
-      togglePause(world);
-    }
-    if (e.key === 'h' || e.key === 'H') {
-      world.helpOpen = !world.helpOpen;
-      return;
-    }
-    if (e.key === 'c' || e.key === 'C') clearBuilt(world);
-    if (e.key === 'u' || e.key === 'U') undoLast(world);
-    // Escape drops whatever drag or grab is in progress, no harm done.
-    if (e.key === 'Escape') {
-      world.helpOpen = false;
-      world.dragStart = null;
-      world.dragCurrent = null;
-      world.grabbed = null;
-      world.windFrom = null;
-    }
-    if (e.key === 'g' || e.key === 'G') {
-      world.physics.gravity = world.physics.gravity > 0 ? -900 : 1500;
-      world.message = world.physics.gravity < 0 ? 'Gravity flipped!' : 'Gravity normal';
-      world.messageAge = 0;
-    }
+    const action = KEY_ACTIONS[e.key] || KEY_ACTIONS[e.key.toLowerCase()];
+    if (action) action(e);
   });
   return mouse;
 }
@@ -120,13 +128,15 @@ export function attachInput(canvas, world, onFirstClick) {
 function toolUnder(x, y) {
   // Recompute the toolbar layout the renderer uses: measure with a scratch canvas.
   const scratch = toolUnder.canvas || (toolUnder.canvas = document.createElement('canvas'));
-  const ctx = scratch.getContext('2d');
-  ctx.font = 'bold 15px system-ui, sans-serif';
-  let cx = 8;
-  for (const tool of TOOLS) {
-    const tw = ctx.measureText(`${tool.key} ${tool.label}`).width + 22;
-    if (x >= cx && x <= cx + tw && y >= 8 && y <= 60) return tool.id;
-    cx += tw + 6;
-  }
-  return null;
+  const measureCtx = scratch.getContext('2d');
+  measureCtx.font = 'bold 15px system-ui, sans-serif';
+  let cursorX = 8;
+  let found = null;
+  TOOLS.forEach((tool) => {
+    const btnW = measureCtx.measureText(`${tool.key} ${tool.label}`).width + 22;
+    const inside = x >= cursorX && x <= cursorX + btnW && y >= 8 && y <= 60;
+    if (inside && !found) found = tool.id;
+    cursorX += btnW + 6;
+  });
+  return found;
 }

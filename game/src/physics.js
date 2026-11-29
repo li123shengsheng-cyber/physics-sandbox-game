@@ -1,17 +1,15 @@
-// Tumbleworks — the physics core: verlet points, distance constraints
-// and circle collision over a spatial hash.
+// Tumbleworks — the simulation heart: verlet points, distance links and
+// circle contact resolved through a uniform grid.
 //
-// Everything the player builds is points tied together by constraints, so
-// beams bend, towers wobble, wheels roll and castles tumble. Collision
-// never scans every pair of points: points are bucketed into a uniform
-// grid and each point only tests the nine cells around it, so a busy scene
-// with hundreds of points stays fast instead of slowing down
-// quadratically. Links also carry health: a beam held past its strain
-// limit fatigues and snaps after a while instead of breaking only on one
-// hard spike — an overloaded tower creaks (glows orange) before it comes
-// down, which reads fairer. Round things bounce: balls and wheel rims
-// rebound off the ground with restitution and kick up dust, while
-// structural points grip.
+// A build is a web of points and constraints, which is why beams flex,
+// spires sway and the castle comes apart piece by piece. Pairwise checks
+// would bog down once hundreds of points share the field, so points are
+// sorted into grid cells and each one only meets the points in the nine
+// cells around it. Every link also wears out: hold one past its strain
+// limit and its health drains until it gives way, so a tower under too
+// much load sags and glows before it falls instead of snapping without
+// warning. Round shapes spring back off the floor and throw up dust;
+// plain structural points stick, and that grip is what holds a tower up.
 
 import { BALLOON, FIELD, GRAVITY, ITERATIONS } from './config.js';
 
@@ -19,7 +17,7 @@ import { BALLOON, FIELD, GRAVITY, ITERATIONS } from './config.js';
 let pointSeq = 1;
 let linkSeq = 1;
 
-// Grid cell size for the collision hash, in pixels.
+// How wide one cell of the collision grid is, in pixels.
 const GRID = 36;
 // Instant snap strain by link kind: past this the link breaks at once.
 const SNAP_LIMIT = { beam: 0.5, plank: 0.5, box: 0.6 };
@@ -30,148 +28,210 @@ const BOUNCE = 0.34;
 // Impact speed, px per step (about 150 px/s), before a bounce counts as a hit.
 const HIT_FLOOR = 2.5;
 
-// One simulated point: position, previous position, mass and pin state.
+// One simulated point: where it is now, where it was last step, how
+// heavy it is, and whether it is nailed in place.
 export function makePoint(x, y, mass = 1, pinned = false) {
-  return { id: pointSeq++, x, y, px: x, py: y, mass, pinned, radius: 0, bouncy: false };
+  const dot = {};
+  dot.id = pointSeq++;
+  dot.x = x;
+  dot.y = y;
+  dot.px = x;
+  dot.py = y;
+  dot.mass = mass;
+  dot.pinned = pinned;
+  dot.radius = 0;
+  dot.bouncy = false;
+  return dot;
 }
 
 // A distance constraint between two points. `stiffness` 1 is rigid, lower
 // is springy. `health` starts at 1 and drains while the link is strained.
 export function makeLink(a, b, stiffness = 1, kind = 'beam') {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  return {
-    id: linkSeq++, a, b, rest: Math.hypot(dx, dy),
-    stiffness, kind, strain: 0, broken: false, health: 1,
-  };
+  const rest = Math.hypot(b.x - a.x, b.y - a.y);
+  const link = { id: linkSeq++, a, b, rest, stiffness, kind };
+  link.strain = 0;
+  link.broken = false;
+  link.health = 1;
+  return link;
 }
 
 // A round body: a single point with a radius that collides and rolls.
 export function makeBall(x, y, radius, mass = 2) {
-  const p = makePoint(x, y, mass);
-  p.radius = radius; p.bouncy = true;
-  return { kind: 'ball', points: [p], links: [], radius, mass };
+  const dot = makePoint(x, y, mass);
+  dot.radius = radius;
+  dot.bouncy = true;
+  const ball = {};
+  ball.kind = 'ball';
+  ball.points = [dot];
+  ball.links = [];
+  ball.radius = radius;
+  ball.mass = mass;
+  return ball;
 }
 
 // A rectangular body: four points with edge and cross constraints.
 export function makeBox(x, y, w, h, mass = 2) {
-  const hw = w / 2;
-  const hh = h / 2;
-  const tl = makePoint(x - hw, y - hh, mass / 4);
-  const tr = makePoint(x + hw, y - hh, mass / 4);
-  const br = makePoint(x + hw, y + hh, mass / 4);
-  const bl = makePoint(x - hw, y + hh, mass / 4);
-  for (const p of [tl, tr, br, bl]) {
-    p.radius = 2;
+  const halfW = w / 2;
+  const halfH = h / 2;
+  const offsets = [[-halfW, -halfH], [halfW, -halfH], [halfW, halfH], [-halfW, halfH]];
+  const corners = [];
+  for (const [offX, offY] of offsets) {
+    const corner = makePoint(x + offX, y + offY, mass / 4);
+    corner.radius = 2;
+    corners.push(corner);
   }
-  const links = [
-    makeLink(tl, tr, 1, 'box'), makeLink(tr, br, 1, 'box'),
-    makeLink(br, bl, 1, 'box'), makeLink(bl, tl, 1, 'box'),
-    makeLink(tl, br, 1, 'box'), makeLink(tr, bl, 1, 'box'),
-  ];
-  return { kind: 'box', points: [tl, tr, br, bl], links, w, h, mass };
+  const pairs = [[0, 1], [1, 2], [2, 3], [3, 0], [0, 2], [1, 3]];
+  const links = [];
+  for (const [first, second] of pairs) links.push(makeLink(corners[first], corners[second], 1, 'box'));
+  const box = {};
+  box.kind = 'box';
+  box.points = corners;
+  box.links = links;
+  box.w = w;
+  box.h = h;
+  box.mass = mass;
+  return box;
 }
 
 // A beam: two points with one stiff link. Wide planks are beams with a width.
 export function makeBeam(x1, y1, x2, y2, width = 7, mass = 1) {
-  const a = makePoint(x1, y1, mass / 2);
-  const b = makePoint(x2, y2, mass / 2);
-  a.radius = 2;
-  b.radius = 2;
-  const kind = width > 10 ? 'plank' : 'beam';
-  const links = [makeLink(a, b, 1, kind)];
-  return { kind, points: [a, b], links, width, mass };
+  const tipA = makePoint(x1, y1, mass / 2);
+  const tipB = makePoint(x2, y2, mass / 2);
+  tipA.radius = 2;
+  tipB.radius = 2;
+  let kind = 'beam';
+  if (width > 10) kind = 'plank';
+  const beam = {};
+  beam.kind = kind;
+  beam.points = [tipA, tipB];
+  beam.links = [makeLink(tipA, tipB, 1, kind)];
+  beam.width = width;
+  beam.mass = mass;
+  return beam;
 }
 
 // A balloon: one light, buoyant point with a wide envelope. It floats up
 // on its own, and tied with a rope to a crate it can lift the crate too —
 // the lift is strong enough for one crate, not for a whole tower.
 export function makeBalloon(x, y, radius = BALLOON.radius, mass = 0.6) {
-  const p = makePoint(x, y, mass);
-  p.radius = radius; p.buoyant = true;
-  return { kind: 'balloon', points: [p], links: [], radius, mass };
+  const dot = makePoint(x, y, mass);
+  dot.radius = radius;
+  dot.buoyant = true;
+  const balloon = {};
+  balloon.kind = 'balloon';
+  balloon.points = [dot];
+  balloon.links = [];
+  balloon.radius = radius;
+  balloon.mass = mass;
+  return balloon;
 }
 
 // A wheel: a hub with eight rim points, an octagonal tyre and spokes.
 // The rim points are bouncy, so the wheel rebounds and rolls instead of
 // skidding flat; the spokes keep it round under load.
 export function makeWheel(x, y, radius = 18, mass = 3) {
-  const hub = makePoint(x, y, mass / 2);
-  hub.radius = 3;
-  const rim = [];
-  for (let i = 0; i < 8; i += 1) {
-    const angle = (i / 8) * Math.PI * 2;
-    const p = makePoint(x + Math.cos(angle) * radius, y + Math.sin(angle) * radius, mass / 16);
-    p.radius = 3; p.bouncy = true;
-    rim.push(p);
+  const centrePt = makePoint(x, y, mass / 2);
+  centrePt.radius = 3;
+  const ringPts = [];
+  let i = 0;
+  while (i < 8) {
+    const theta = (i / 8) * Math.PI * 2;
+    const dot = makePoint(x + Math.cos(theta) * radius, y + Math.sin(theta) * radius, mass / 16);
+    dot.radius = 3;
+    dot.bouncy = true;
+    ringPts.push(dot);
+    i += 1;
   }
   const links = [];
-  for (let i = 0; i < 8; i += 1) {
-    links.push(makeLink(rim[i], rim[(i + 1) % 8], 1, 'wheel'));
-    links.push(makeLink(hub, rim[i], 1, 'wheel'));
+  let j = 0;
+  while (j < 8) {
+    links.push(makeLink(ringPts[j], ringPts[(j + 1) % 8], 1, 'wheel'));
+    links.push(makeLink(centrePt, ringPts[j], 1, 'wheel'));
+    j += 1;
   }
-  return { kind: 'wheel', points: [hub, ...rim], links, radius, mass };
+  const wheel = {};
+  wheel.kind = 'wheel';
+  wheel.points = [centrePt, ...ringPts];
+  wheel.links = links;
+  wheel.radius = radius;
+  wheel.mass = mass;
+  return wheel;
 }
 
-// A spring link between two existing points: elastic, never rigid.
+// A spring link between two existing points: stretchy, never stiff.
 export function makeSpring(a, b) {
   return makeLink(a, b, 0.12, 'spring');
 }
 
-// A rope link between two existing points: holds only when pulled taut.
+// A rope link between two existing points: it only holds when pulled taut.
 export function makeRope(a, b) {
-  const link = makeLink(a, b, 1, 'rope');
-  link.slack = true;
-  return link;
+  return Object.assign(makeLink(a, b, 1, 'rope'), { slack: true });
 }
 
 // The whole simulated world: bodies, free links, anchors and blasts.
 export function createPhysics() {
-  return {
-    bodies: [], links: [], anchors: [], blasts: [],
-    gravity: GRAVITY, wind: 0, time: 0, paused: false,
-    // Static anchor points the player can build from (ground pegs + cliff tops).
-    pegs: [],
-    // Fresh every step: hard hits for dust puffs, snapped links for chips.
-    impacts: [], snapped: [],
-  };
+  const physics = {};
+  physics.bodies = [];
+  physics.links = [];
+  physics.anchors = [];
+  physics.blasts = [];
+  physics.gravity = GRAVITY;
+  physics.wind = 0;
+  physics.time = 0;
+  physics.paused = false;
+  // Pinned ground points the player can build from.
+  physics.pegs = [];
+  // Refilled on every step: hard hits for dust puffs, snapped links for chips.
+  physics.impacts = [];
+  physics.snapped = [];
+  return physics;
 }
 
 export function addBody(physics, body) {
   physics.bodies.push(body);
-  for (const link of body.links) physics.links.push(link);
+  body.links.forEach((link) => physics.links.push(link));
   return body;
 }
 
 export function removeBody(physics, body) {
-  physics.bodies = physics.bodies.filter((b) => b !== body);
+  const keptBodies = [];
+  for (const other of physics.bodies) {
+    if (other !== body) keptBodies.push(other);
+  }
+  physics.bodies = keptBodies;
   const dead = new Set(body.links);
-  physics.links = physics.links.filter((l) => !dead.has(l));
+  const keptLinks = [];
+  for (const link of physics.links) {
+    if (!dead.has(link)) keptLinks.push(link);
+  }
+  physics.links = keptLinks;
 }
 
 export function addAnchor(physics, x, y) {
-  const p = makePoint(x, y, 1, true);
-  p.radius = 5;
-  physics.anchors.push(p);
-  return p;
+  const peg = makePoint(x, y, 1, true);
+  peg.radius = 5;
+  physics.anchors.push(peg);
+  return peg;
 }
 
 // Push every point apart from the blast centre. The push falls off with
 // the square of the distance, so a close hit launches things while a far
 // one only shoves them.
 export function explode(physics, x, y, radius = 170, power = 900) {
-  physics.blasts.push({ x, y, radius, age: 0, maxAge: 0.45 });
-  for (const p of allPoints(physics)) {
-    if (p.pinned) continue;
-    const dx = p.x - x;
-    const dy = p.y - y;
-    const d = Math.hypot(dx, dy) || 1;
-    if (d < radius) {
-      const falloff = 1 - d / radius;
-      const f = falloff * falloff * power / p.mass;
-      p.px -= (dx / d) * f * 0.016;
-      p.py -= (dy / d) * f * 0.016;
-    }
+  const blast = { x, y, radius };
+  blast.age = 0;
+  blast.maxAge = 0.45;
+  physics.blasts.push(blast);
+  for (const dot of allPoints(physics)) {
+    if (dot.pinned) continue;
+    const offX = dot.x - x;
+    const offY = dot.y - y;
+    const dist = Math.hypot(offX, offY) || 1;
+    if (dist >= radius) continue;
+    const drop = 1 - dist / radius;
+    const force = drop * drop * power / dot.mass;
+    dot.px -= (offX / dist) * force * 0.016;
+    dot.py -= (offY / dist) * force * 0.016;
   }
 }
 
@@ -179,41 +239,75 @@ export function explode(physics, x, y, radius = 170, power = 900) {
 // beams, so iterating bodies' point lists would integrate the same point
 // several times a step (gravity applied once per body that holds it).
 export function allPoints(physics) {
+  const pool = [...physics.anchors];
+  for (const body of physics.bodies) pool.push(...body.points);
   const seen = new Set();
-  const out = [];
-  const collect = (p) => {
-    if (!seen.has(p)) {
-      seen.add(p);
-      out.push(p);
-    }
-  };
-  for (const p of physics.anchors) collect(p);
-  for (const body of physics.bodies) {
-    for (const p of body.points) collect(p);
+  const list = [];
+  for (const dot of pool) {
+    if (seen.has(dot)) continue;
+    seen.add(dot);
+    list.push(dot);
   }
-  return out;
+  return list;
 }
 
-// Verlet integration for one step. A buoyant point rises instead of
-// falling: its lift is a multiple of gravity pulling up, and heavy air
-// drag caps the rise to a gentle float. The lift is strong on purpose —
-// a balloon hauling a crate on a rope needs pull to spare — so the rise
+// Move one point a single step: verlet, with its old position standing in
+// for velocity. Buoyant points rise instead of falling, and heavy air drag
+// caps the climb to a gentle float. The lift is strong on purpose — a
+// balloon hauling a crate on a rope needs pull to spare — so the rise
 // speed itself is capped directly (px per step): strong when loaded,
 // still slow when free.
+function stepPoint(dot, pull, breeze, liftUp, damp, buoyant) {
+  if (dot.pinned) return;
+  const velX = damp * (dot.x - dot.px);
+  let velY = damp * (dot.y - dot.py);
+  if (buoyant && velY < -BALLOON.rise) velY = -BALLOON.rise;
+  dot.px = dot.x;
+  dot.py = dot.y;
+  dot.x += velX + breeze;
+  dot.y += velY + pull - liftUp;
+}
+
 function integratePoints(physics, dt) {
-  const grav = physics.gravity * dt * dt;
-  const gust = physics.wind * dt * dt;
-  for (const p of allPoints(physics)) {
-    if (p.pinned) continue;
-    const drag = p.buoyant ? BALLOON.damping : 0.995;
-    const up = p.buoyant ? physics.gravity * BALLOON.lift * dt * dt : 0;
-    const vx = drag * (p.x - p.px);
-    let vy = drag * (p.y - p.py);
-    if (p.buoyant && vy < -BALLOON.rise) vy = -BALLOON.rise;
-    p.px = p.x;
-    p.py = p.y;
-    p.x += vx + gust;
-    p.y += vy + grav - up;
+  const pull = physics.gravity * dt * dt;
+  const breeze = physics.wind * dt * dt;
+  for (const dot of allPoints(physics)) {
+    const damp = dot.buoyant ? BALLOON.damping : 0.995;
+    const liftUp = dot.buoyant ? physics.gravity * BALLOON.lift * dt * dt : 0;
+    stepPoint(dot, pull, breeze, liftUp, damp, dot.buoyant);
+  }
+}
+
+// Shove one link's two ends back toward their rest length, splitting the
+// correction by inverse mass so a pinned end stays put and a light end
+// moves most. Returns false when both ends are pinned and nothing moved.
+function correctLink(link, stretch, stiff) {
+  const { a, b } = link;
+  let spanX = b.x - a.x;
+  let spanY = b.y - a.y;
+  spanX *= stretch * 0.5 * stiff;
+  spanY *= stretch * 0.5 * stiff;
+  const invA = a.pinned ? 0 : 1 / a.mass;
+  const invB = b.pinned ? 0 : 1 / b.mass;
+  const total = invA + invB;
+  if (total === 0) return false;
+  a.x += spanX * (invA / total) * 2;
+  a.y += spanY * (invA / total) * 2;
+  b.x -= spanX * (invB / total) * 2;
+  b.y -= spanY * (invB / total) * 2;
+  return true;
+}
+
+// Drain a strained link's health and break it when it is past its snap
+// strain or its health runs out — whichever comes first.
+function wearLink(physics, link) {
+  const excess = link.strain - WEAR_LIMIT;
+  if (excess > 0) link.health -= excess * 0.03;
+  const snapAt = SNAP_LIMIT[link.kind];
+  const overSnap = snapAt !== undefined && link.strain > snapAt;
+  if (link.health <= 0 || overSnap) {
+    link.broken = true;
+    physics.snapped.push({ x: (link.a.x + link.b.x) / 2, y: (link.a.y + link.b.y) / 2, kind: link.kind });
   }
 }
 
@@ -225,37 +319,28 @@ function solveLinks(physics) {
   for (const link of physics.links) {
     if (link.broken) continue;
     const { a, b } = link;
-    let dx = b.x - a.x;
-    let dy = b.y - a.y;
-    const d = Math.hypot(dx, dy);
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
     // Coincident points have no direction to correct along; skip them.
-    if (d < 1) continue;
-    const diff = (d - link.rest) / d;
-    link.strain = Math.abs(diff);
+    if (len < 1) continue;
+    const stretch = (len - link.rest) / len;
+    link.strain = Math.abs(stretch);
     // Ropes only pull, never push; springs pull gently both ways.
-    if (link.slack && diff <= 0) continue;
-    const k = link.kind === 'spring' ? link.stiffness : 1;
-    dx *= diff * 0.5 * k;
-    dy *= diff * 0.5 * k;
-    const wa = a.pinned ? 0 : 1 / a.mass;
-    const wb = b.pinned ? 0 : 1 / b.mass;
-    const sum = wa + wb;
-    if (sum === 0) continue;
-    a.x += dx * (wa / sum) * 2;
-    a.y += dy * (wa / sum) * 2;
-    b.x -= dx * (wb / sum) * 2;
-    b.y -= dy * (wb / sum) * 2;
-    // Fatigue: holding a link over its strain limit drains its health.
-    const over = link.strain - WEAR_LIMIT;
-    if (over > 0) link.health -= over * 0.03;
-    const cap = SNAP_LIMIT[link.kind];
-    if ((cap !== undefined && link.strain > cap) || link.health <= 0) {
-      link.broken = true;
-      physics.snapped.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, kind: link.kind });
-    }
+    if (link.slack && stretch <= 0) continue;
+    const stiff = link.kind === 'spring' ? link.stiffness : 1;
+    if (correctLink(link, stretch, stiff)) wearLink(physics, link);
   }
-  physics.links = physics.links.filter((l) => !l.broken);
-  for (const body of physics.bodies) body.links = body.links.filter((l) => !l.broken);
+  const live = [];
+  for (const link of physics.links) {
+    if (!link.broken) live.push(link);
+  }
+  physics.links = live;
+  for (const body of physics.bodies) {
+    const kept = [];
+    for (const link of body.links) {
+      if (!link.broken) kept.push(link);
+    }
+    body.links = kept;
+  }
 }
 
 // Settle one point onto a flat surface at height `topY` (ground or a
@@ -263,73 +348,85 @@ function solveLinks(physics) {
 // structural points grip, killing their velocity on contact — that grip
 // is friction, and it is what keeps a tower standing when one foot is
 // pinned to a peg, instead of the free foot sliding away.
-function landOnSurface(physics, p, topY, recordImpacts) {
-  const r = p.radius || 2;
-  if (p.y + r <= topY) return;
-  const vy = p.y - p.py;
-  p.y = topY - r;
-  if (p.bouncy && vy > HIT_FLOOR) {
-    p.py = p.y + BOUNCE * vy;
-    p.px = p.x - 0.985 * (p.x - p.px);
-    if (recordImpacts) physics.impacts.push({ x: p.x, y: p.y + r, mag: vy });
-  } else {
+function landOnSurface(physics, dot, topY, recordImpacts) {
+  const rad = dot.radius || 2;
+  if (dot.y + rad <= topY) return;
+  const speedY = dot.y - dot.py;
+  dot.y = topY - rad;
+  const hardBounce = dot.bouncy && speedY > HIT_FLOOR;
+  if (!hardBounce) {
     // Clamping a point also resets its previous position on that axis, so
     // the surface does not inject phantom velocity into the verlet solver.
-    p.py = p.y;
-    if (r <= 2) p.px = p.x;
+    dot.py = dot.y;
+    if (rad <= 2) dot.px = dot.x;
+    return;
   }
+  dot.py = dot.y + BOUNCE * speedY;
+  dot.px = dot.x - 0.985 * (dot.x - dot.px);
+  if (recordImpacts) physics.impacts.push({ x: dot.x, y: dot.y + rad, mag: speedY });
 }
 
 // Bucket points into a uniform grid so each point only tests neighbours.
 function bucketPoints(points) {
-  const grid = new Map();
-  for (const p of points) {
-    const key = `${Math.floor(p.x / GRID)},${Math.floor(p.y / GRID)}`;
-    let cell = grid.get(key);
-    if (!cell) {
-      cell = [];
-      grid.set(key, cell);
-    }
-    cell.push(p);
+  const buckets = new Map();
+  const cellFor = (dot) => {
+    const key = `${Math.floor(dot.x / GRID)},${Math.floor(dot.y / GRID)}`;
+    if (!buckets.has(key)) buckets.set(key, []);
+    return buckets.get(key);
+  };
+  for (const dot of points) cellFor(dot).push(dot);
+  return buckets;
+}
+
+// Keep one point inside the left, right and top walls of the field.
+function keepInside(dot) {
+  const rad = dot.radius || 2;
+  const pastLeft = dot.x - rad < 0;
+  const pastRight = dot.x + rad > FIELD.width;
+  const pastTop = dot.y - rad < 0;
+  if (pastLeft) {
+    dot.x = rad;
+    dot.px = dot.x;
   }
-  return grid;
+  if (pastRight) {
+    dot.x = FIELD.width - rad;
+    dot.px = dot.x;
+  }
+  if (pastTop) {
+    dot.y = rad;
+    dot.py = dot.y;
+  }
+}
+
+// Cliff tops: solid ledges at the gap edges. A point arriving from
+// above lands on top; one genuinely inside is pushed out sideways.
+function settleOnCliff(physics, dot, cliff, recordImpacts) {
+  const rad = dot.radius || 2;
+  const insideX = dot.x > cliff.x && dot.x < cliff.x + cliff.w;
+  const insideY = dot.y + rad > cliff.y && dot.y - rad < cliff.y + cliff.h;
+  if (!insideX || !insideY) return;
+  const landing = dot.py + rad <= cliff.y + 8;
+  if (landing) {
+    landOnSurface(physics, dot, cliff.y, recordImpacts);
+    if (rad <= 2) dot.px = dot.x;
+    return;
+  }
+  if (dot.x - cliff.x < cliff.w / 2) {
+    dot.x = cliff.x - rad;
+  } else {
+    dot.x = cliff.x + cliff.w + rad;
+  }
+  dot.px = dot.x;
 }
 
 function collideAll(physics, recordImpacts) {
   const points = allPoints(physics);
   // Ground, walls and the two cliffs that frame the bridge gap.
-  for (const p of points) {
-    if (p.pinned) continue;
-    const r = p.radius || 2;
-    landOnSurface(physics, p, FIELD.groundY, recordImpacts);
-    if (p.x - r < 0) {
-      p.x = r;
-      p.px = p.x;
-    }
-    if (p.x + r > FIELD.width) {
-      p.x = FIELD.width - r;
-      p.px = p.x;
-    }
-    if (p.y - r < 0) {
-      p.y = r;
-      p.py = p.y;
-    }
-    // Cliff tops: solid ledges at the gap edges. A point arriving from
-    // above lands on top; one genuinely inside is pushed out sideways.
-    for (const cliff of physics.cliffs || []) {
-      if (p.x > cliff.x && p.x < cliff.x + cliff.w && p.y + r > cliff.y && p.y - r < cliff.y + cliff.h) {
-        if (p.py + r <= cliff.y + 8) {
-          landOnSurface(physics, p, cliff.y, recordImpacts);
-          if (r <= 2) p.px = p.x;
-        } else if (p.x - cliff.x < cliff.w / 2) {
-          p.x = cliff.x - r;
-          p.px = p.x;
-        } else {
-          p.x = cliff.x + cliff.w + r;
-          p.px = p.x;
-        }
-      }
-    }
+  for (const dot of points) {
+    if (dot.pinned) continue;
+    landOnSurface(physics, dot, FIELD.groundY, recordImpacts);
+    keepInside(dot);
+    for (const cliff of physics.cliffs || []) settleOnCliff(physics, dot, cliff, recordImpacts);
   }
   // Point-to-point bumps through the grid. The push is bounded by the
   // overlap itself, never divided by the distance: nearly coincident points
@@ -337,76 +434,70 @@ function collideAll(physics, recordImpacts) {
   // their owning bodies' centres — the upper box's corner is pushed up, the
   // lower box's corner down. A guessed direction would be a coin flip and
   // would push the stack into itself.
-  const hosts = new Map();
-  for (const body of physics.bodies) {
-    for (const p of body.points) {
-      if (!hosts.has(p)) hosts.set(p, []);
-      hosts.get(p).push(body);
-    }
-  }
-  const meanCentre = (p) => {
-    const list = hosts.get(p) || [];
-    if (!list.length) return { x: p.x, y: p.y };
-    let x = 0;
-    let y = 0;
-    for (const b of list) {
-      const c = bodyCentre(b);
-      x += c.x;
-      y += c.y;
-    }
-    return { x: x / list.length, y: y / list.length };
+  const owners = new Map();
+  const noteOwner = (dot, body) => {
+    const list = owners.get(dot);
+    if (list) list.push(body);
+    else owners.set(dot, [body]);
   };
-  const grid = bucketPoints(points);
+  for (const body of physics.bodies) {
+    for (const dot of body.points) noteOwner(dot, body);
+  }
+  const avgCentre = (dot) => {
+    const list = owners.get(dot) || [];
+    if (list.length === 0) return { x: dot.x, y: dot.y };
+    const total = list.reduce(
+      (sum, owner) => {
+        const mid = bodyCentre(owner);
+        return { x: sum.x + mid.x, y: sum.y + mid.y };
+      },
+      { x: 0, y: 0 },
+    );
+    return { x: total.x / list.length, y: total.y / list.length };
+  };
+  const separationDir = (a, b, offX, offY, dist) => {
+    if (dist >= 0.5) return { x: offX / dist, y: offY / dist };
+    const midA = avgCentre(a);
+    const midB = avgCentre(b);
+    const gapX = midB.x - midA.x;
+    const gapY = midB.y - midA.y;
+    const gapLen = Math.hypot(gapX, gapY);
+    if (gapLen >= 0.5) return { x: gapX / gapLen, y: gapY / gapLen };
+    return { x: 0, y: a.py <= b.py ? 1 : -1 };
+  };
   const pushApart = (a, b) => {
     if (a.pinned && b.pinned) return;
-    const ra = a.radius || 2;
-    const rb = b.radius || 2;
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const d = Math.hypot(dx, dy);
-    const min = ra + rb;
-    if (d >= min) return;
-    let nx;
-    let ny;
-    if (d >= 0.5) {
-      nx = dx / d;
-      ny = dy / d;
-    } else {
-      const ca = meanCentre(a);
-      const cb = meanCentre(b);
-      const cdx = cb.x - ca.x;
-      const cdy = cb.y - ca.y;
-      const cd = Math.hypot(cdx, cdy);
-      if (cd >= 0.5) {
-        nx = cdx / cd;
-        ny = cdy / cd;
-      } else {
-        nx = 0;
-        ny = a.py <= b.py ? 1 : -1;
-      }
-    }
-    const push = 0.5 * (min - d);
+    const minGap = (a.radius || 2) + (b.radius || 2);
+    const offX = b.x - a.x;
+    const offY = b.y - a.y;
+    const dist = Math.hypot(offX, offY);
+    if (dist >= minGap) return;
+    const dir = separationDir(a, b, offX, offY, dist);
+    const shove = 0.5 * (minGap - dist);
     if (!a.pinned) {
-      a.x -= nx * push;
-      a.y -= ny * push;
+      a.x -= dir.x * shove;
+      a.y -= dir.y * shove;
     }
     if (!b.pinned) {
-      b.x += nx * push;
-      b.y += ny * push;
+      b.x += dir.x * shove;
+      b.y += dir.y * shove;
     }
   };
-  for (const a of points) {
-    const cx = Math.floor(a.x / GRID);
-    const cy = Math.floor(a.y / GRID);
-    for (let ox = -1; ox <= 1; ox += 1) {
-      for (let oy = -1; oy <= 1; oy += 1) {
-        const cell = grid.get(`${cx + ox},${cy + oy}`);
-        if (!cell) continue;
-        for (const b of cell) {
-          // Only handle each pair once, in id order.
-          if (b.id <= a.id) continue;
-          pushApart(a, b);
-        }
+  const buckets = bucketPoints(points);
+  const offsets = [];
+  for (let dx = -1; dx <= 1; dx += 1) {
+    for (let dy = -1; dy <= 1; dy += 1) offsets.push([dx, dy]);
+  }
+  for (const first of points) {
+    const cellX = Math.floor(first.x / GRID);
+    const cellY = Math.floor(first.y / GRID);
+    for (const [offX, offY] of offsets) {
+      const cell = buckets.get(`${cellX + offX},${cellY + offY}`);
+      if (!cell) continue;
+      for (const second of cell) {
+        // Only handle each pair once, in id order.
+        if (second.id <= first.id) continue;
+        pushApart(first, second);
       }
     }
   }
@@ -426,83 +517,98 @@ export function stepPhysics(physics, dt) {
   physics.impacts = [];
   physics.snapped = [];
   integratePoints(physics, dt);
-  for (let i = 0; i < ITERATIONS; i += 1) {
+  let pass = 0;
+  while (pass < ITERATIONS) {
     solveLinks(physics);
-    collideAll(physics, i === 0);
+    collideAll(physics, pass === 0);
+    pass += 1;
   }
-  for (const blast of physics.blasts) blast.age += dt;
-  physics.blasts = physics.blasts.filter((b) => b.age < b.maxAge);
+  const liveBlasts = [];
+  for (const ringFx of physics.blasts) {
+    ringFx.age += dt;
+    if (ringFx.age < ringFx.maxAge) liveBlasts.push(ringFx);
+  }
+  physics.blasts = liveBlasts;
   physics.wind *= 0.94;
+}
+
+// The smallest y any body passing `accept` reaches (smaller y = taller).
+function scanPeak(physics, accept) {
+  let peak = FIELD.groundY;
+  for (const body of physics.bodies) {
+    if (!accept(body)) continue;
+    for (const dot of body.points) {
+      if (dot.y < peak) peak = dot.y;
+    }
+  }
+  return peak;
 }
 
 // Highest point any built part reaches (smaller y = taller).
 export function highestBuiltY(physics) {
-  let top = FIELD.groundY;
-  for (const body of physics.bodies) {
-    for (const p of body.points) if (p.y < top) top = p.y;
-  }
-  return top;
+  return scanPeak(physics, () => true);
 }
 
 // Highest point any beam or plank reaches: the tower goal counts built
 // structure, not a crate or a ball flung into the air by a blast.
 export function highestBeamY(physics) {
-  let top = FIELD.groundY;
-  for (const body of physics.bodies) {
-    if (body.kind !== 'beam' && body.kind !== 'plank') continue;
-    for (const p of body.points) if (p.y < top) top = p.y;
-  }
-  return top;
+  return scanPeak(physics, (body) => body.kind === 'beam' || body.kind === 'plank');
 }
 
 // Centre of a body, for labels and grabbing.
 export function bodyCentre(body) {
-  let x = 0;
-  let y = 0;
-  for (const p of body.points) {
-    x += p.x; y += p.y;
-  }
-  return { x: x / body.points.length, y: y / body.points.length };
+  const total = body.points.reduce(
+    (sum, dot) => ({ x: sum.x + dot.x, y: sum.y + dot.y }),
+    { x: 0, y: 0 },
+  );
+  return { x: total.x / body.points.length, y: total.y / body.points.length };
 }
+
+// How to tell whether a click at (x, y) lands on a body of each shape:
+// round bodies by distance to the hub, boxes by their half extents,
+// beams by distance to the segment.
+const HIT_TESTS = {
+  round(body, x, y) {
+    const dot = body.points[0];
+    return Math.hypot(x - dot.x, y - dot.y) <= body.radius + 6;
+  },
+  box(body, x, y) {
+    const mid = bodyCentre(body);
+    return Math.abs(x - mid.x) < body.w / 2 + 6 && Math.abs(y - mid.y) < body.h / 2 + 6;
+  },
+  beam(body, x, y) {
+    const [endA, endB] = body.points;
+    const spanX = endB.x - endA.x;
+    const spanY = endB.y - endA.y;
+    const lenSq = spanX * spanX + spanY * spanY || 1;
+    const along = Math.max(0, Math.min(1, ((x - endA.x) * spanX + (y - endA.y) * spanY) / lenSq));
+    const nearX = endA.x + spanX * along;
+    const nearY = endA.y + spanY * along;
+    return Math.hypot(x - nearX, y - nearY) <= (body.width || 7) / 2 + 8;
+  },
+};
+
+const TEST_BY_KIND = { ball: 'round', wheel: 'round', balloon: 'round', box: 'box' };
 
 // The body whose shape contains (x, y), if any.
 export function bodyAt(physics, x, y) {
-  for (let i = physics.bodies.length - 1; i >= 0; i -= 1) {
-    const body = physics.bodies[i];
-    if (body.kind === 'ball' || body.kind === 'wheel' || body.kind === 'balloon') {
-      const p = body.points[0];
-      if (Math.hypot(x - p.x, y - p.y) <= body.radius + 6) return body;
-    } else if (body.kind === 'box') {
-      const c = bodyCentre(body);
-      if (Math.abs(x - c.x) < body.w / 2 + 6 && Math.abs(y - c.y) < body.h / 2 + 6) return body;
-    } else {
-      const [a, b] = body.points;
-      const dx = b.x - a.x;
-      const dy = b.y - a.y;
-      const len2 = dx * dx + dy * dy || 1;
-      const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / len2));
-      const px = a.x + dx * t;
-      const py = a.y + dy * t;
-      if (Math.hypot(x - px, y - py) <= (body.width || 7) / 2 + 8) return body;
-    }
+  for (let idx = physics.bodies.length - 1; idx >= 0; idx -= 1) {
+    const body = physics.bodies[idx];
+    const test = HIT_TESTS[TEST_BY_KIND[body.kind] || 'beam'];
+    if (test(body, x, y)) return body;
   }
   return null;
 }
 
 // Nearest free point (or anchor peg) within `radius` of (x, y).
 export function nearestPoint(physics, x, y, radius = 26) {
-  let best = null;
-  let bestD = radius;
-  const consider = (p) => {
-    const d = Math.hypot(p.x - x, p.y - y);
-    if (d < bestD) {
-      bestD = d;
-      best = p;
-    }
-  };
-  for (const p of physics.anchors) consider(p);
-  for (const body of physics.bodies) {
-    for (const p of body.points) consider(p);
+  let closest = null;
+  let closestD = radius;
+  for (const dot of allPoints(physics)) {
+    const dist = Math.hypot(dot.x - x, dot.y - y);
+    if (dist >= closestD) continue;
+    closestD = dist;
+    closest = dot;
   }
-  return best;
+  return closest;
 }
