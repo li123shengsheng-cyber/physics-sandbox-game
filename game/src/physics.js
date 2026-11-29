@@ -1,66 +1,69 @@
-// Tumbleworks — the physics core, revised: verlet points, distance
-// constraints, and circle collision over a spatial hash.
+// Tumbleworks — the physics core: verlet points, distance constraints
+// and circle collision over a spatial hash.
 //
 // Everything the player builds is points tied together by constraints, so
-// beams bend, towers wobble, wheels roll and castles tumble. Two things
-// changed in this revision. First, collision no longer scans every pair of
-// points: points are bucketed into a uniform grid and each point only tests
-// the nine cells around it, so a busy scene with hundreds of points stays
-// fast instead of slowing down quadratically. Second, links now carry
-// health: a beam held past its strain limit fatigues and snaps after a
-// while, instead of breaking only on one hard spike — an overloaded tower
-// creaks (glows orange) before it comes down, which reads fairer. Round
-// things also bounce now: balls and wheel rims rebound off the ground with
-// restitution and kick up dust, while structural points still grip.
+// beams bend, towers wobble, wheels roll and castles tumble. Collision
+// never scans every pair of points: points are bucketed into a uniform
+// grid and each point only tests the nine cells around it, so a busy scene
+// with hundreds of points stays fast instead of slowing down
+// quadratically. Links also carry health: a beam held past its strain
+// limit fatigues and snaps after a while instead of breaking only on one
+// hard spike — an overloaded tower creaks (glows orange) before it comes
+// down, which reads fairer. Round things bounce: balls and wheel rims
+// rebound off the ground with restitution and kick up dust, while
+// structural points grip.
 
 import { BALLOON, FIELD, GRAVITY, ITERATIONS } from './config.js';
 
-let nextPointId = 1;
-let nextLinkId = 1;
+// Running ids, so every point and link is unique and pairs can be ordered.
+let pointSeq = 1;
+let linkSeq = 1;
 
-/** Grid cell size for the collision hash, in pixels. */
-const CELL = 36;
-/** Instant snap strain by link kind: past this the link breaks at once. */
-const SNAP_STRAIN = { beam: 0.5, plank: 0.5, box: 0.6 };
-/** Strain above which a link starts fatiguing (loses health over time). */
-const FATIGUE_STRAIN = 0.34;
-/** How much speed a bounce keeps (0 = dead thud, 1 = perfect bounce). */
-const RESTITUTION = 0.34;
-/** Impact speed, px per step (~150 px/s), before a bounce counts as a hit. */
-const BOUNCE_SPEED = 2.5;
+// Grid cell size for the collision hash, in pixels.
+const GRID = 36;
+// Instant snap strain by link kind: past this the link breaks at once.
+const SNAP_LIMIT = { beam: 0.5, plank: 0.5, box: 0.6 };
+// Strain above which a link starts fatiguing (loses health over time).
+const WEAR_LIMIT = 0.34;
+// How much speed a bounce keeps (0 = dead thud, 1 = perfect bounce).
+const BOUNCE = 0.34;
+// Impact speed, px per step (about 150 px/s), before a bounce counts as a hit.
+const HIT_FLOOR = 2.5;
 
-/** One simulated point: position, previous position, mass and pin state. */
+// One simulated point: position, previous position, mass and pin state.
 export function makePoint(x, y, mass = 1, pinned = false) {
-  return { id: nextPointId++, x, y, px: x, py: y, mass, pinned, radius: 0, bouncy: false };
+  return { id: pointSeq++, x, y, px: x, py: y, mass, pinned, radius: 0, bouncy: false };
 }
 
-/** A distance constraint between two points. `stiffness` 1 is rigid, lower
- *  is springy. `health` starts at 1 and drains while the link is strained. */
+// A distance constraint between two points. `stiffness` 1 is rigid, lower
+// is springy. `health` starts at 1 and drains while the link is strained.
 export function makeLink(a, b, stiffness = 1, kind = 'beam') {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
   return {
-    id: nextLinkId++, a, b, rest: Math.hypot(dx, dy),
+    id: linkSeq++, a, b, rest: Math.hypot(dx, dy),
     stiffness, kind, strain: 0, broken: false, health: 1,
   };
 }
 
-/** A round body: a single point with a radius that collides and rolls. */
+// A round body: a single point with a radius that collides and rolls.
 export function makeBall(x, y, radius, mass = 2) {
   const p = makePoint(x, y, mass);
-  p.radius = radius;
-  p.bouncy = true;
+  p.radius = radius; p.bouncy = true;
   return { kind: 'ball', points: [p], links: [], radius, mass };
 }
 
-/** A rectangular body: four points with edge and cross constraints. */
+// A rectangular body: four points with edge and cross constraints.
 export function makeBox(x, y, w, h, mass = 2) {
-  const hw = w / 2, hh = h / 2;
+  const hw = w / 2;
+  const hh = h / 2;
   const tl = makePoint(x - hw, y - hh, mass / 4);
   const tr = makePoint(x + hw, y - hh, mass / 4);
   const br = makePoint(x + hw, y + hh, mass / 4);
   const bl = makePoint(x - hw, y + hh, mass / 4);
-  for (const p of [tl, tr, br, bl]) p.radius = 2;
+  for (const p of [tl, tr, br, bl]) {
+    p.radius = 2;
+  }
   const links = [
     makeLink(tl, tr, 1, 'box'), makeLink(tr, br, 1, 'box'),
     makeLink(br, bl, 1, 'box'), makeLink(bl, tl, 1, 'box'),
@@ -69,37 +72,37 @@ export function makeBox(x, y, w, h, mass = 2) {
   return { kind: 'box', points: [tl, tr, br, bl], links, w, h, mass };
 }
 
-/** A beam: two points with one stiff link. Wide planks are beams with a width. */
+// A beam: two points with one stiff link. Wide planks are beams with a width.
 export function makeBeam(x1, y1, x2, y2, width = 7, mass = 1) {
   const a = makePoint(x1, y1, mass / 2);
   const b = makePoint(x2, y2, mass / 2);
-  a.radius = 2; b.radius = 2;
-  const links = [makeLink(a, b, 1, width > 10 ? 'plank' : 'beam')];
-  return { kind: width > 10 ? 'plank' : 'beam', points: [a, b], links, width, mass };
+  a.radius = 2;
+  b.radius = 2;
+  const kind = width > 10 ? 'plank' : 'beam';
+  const links = [makeLink(a, b, 1, kind)];
+  return { kind, points: [a, b], links, width, mass };
 }
 
-/** A balloon: one light, buoyant point with a wide envelope. It floats up
- *  on its own, and tied with a rope to a crate it can lift the crate too —
- *  the lift is strong enough for one crate, not for a whole tower. */
+// A balloon: one light, buoyant point with a wide envelope. It floats up
+// on its own, and tied with a rope to a crate it can lift the crate too —
+// the lift is strong enough for one crate, not for a whole tower.
 export function makeBalloon(x, y, radius = BALLOON.radius, mass = 0.6) {
   const p = makePoint(x, y, mass);
-  p.radius = radius;
-  p.buoyant = true;
+  p.radius = radius; p.buoyant = true;
   return { kind: 'balloon', points: [p], links: [], radius, mass };
 }
 
-/** A wheel: a hub with eight rim points, an octagonal tyre and spokes.
- *  The rim points are bouncy, so the wheel rebounds and rolls instead of
- *  skidding flat; the spokes keep it round under load. */
+// A wheel: a hub with eight rim points, an octagonal tyre and spokes.
+// The rim points are bouncy, so the wheel rebounds and rolls instead of
+// skidding flat; the spokes keep it round under load.
 export function makeWheel(x, y, radius = 18, mass = 3) {
   const hub = makePoint(x, y, mass / 2);
   hub.radius = 3;
   const rim = [];
   for (let i = 0; i < 8; i += 1) {
-    const a = (i / 8) * Math.PI * 2;
-    const p = makePoint(x + Math.cos(a) * radius, y + Math.sin(a) * radius, mass / 16);
-    p.radius = 3;
-    p.bouncy = true;
+    const angle = (i / 8) * Math.PI * 2;
+    const p = makePoint(x + Math.cos(angle) * radius, y + Math.sin(angle) * radius, mass / 16);
+    p.radius = 3; p.bouncy = true;
     rim.push(p);
   }
   const links = [];
@@ -110,19 +113,19 @@ export function makeWheel(x, y, radius = 18, mass = 3) {
   return { kind: 'wheel', points: [hub, ...rim], links, radius, mass };
 }
 
-/** A spring link between two existing points: elastic, never rigid. */
+// A spring link between two existing points: elastic, never rigid.
 export function makeSpring(a, b) {
   return makeLink(a, b, 0.12, 'spring');
 }
 
-/** A rope link between two existing points: holds only when pulled taut. */
+// A rope link between two existing points: holds only when pulled taut.
 export function makeRope(a, b) {
   const link = makeLink(a, b, 1, 'rope');
   link.slack = true;
   return link;
 }
 
-/** The whole simulated world: bodies, free links, anchors and blasts. */
+// The whole simulated world: bodies, free links, anchors and blasts.
 export function createPhysics() {
   return {
     bodies: [], links: [], anchors: [], blasts: [],
@@ -153,14 +156,15 @@ export function addAnchor(physics, x, y) {
   return p;
 }
 
-/** Push every point apart from the blast centre. The push falls off with
- *  the square of the distance, so a close hit launches things while a far
- *  one only shoves them. */
+// Push every point apart from the blast centre. The push falls off with
+// the square of the distance, so a close hit launches things while a far
+// one only shoves them.
 export function explode(physics, x, y, radius = 170, power = 900) {
   physics.blasts.push({ x, y, radius, age: 0, maxAge: 0.45 });
   for (const p of allPoints(physics)) {
     if (p.pinned) continue;
-    const dx = p.x - x, dy = p.y - y;
+    const dx = p.x - x;
+    const dy = p.y - y;
     const d = Math.hypot(dx, dy) || 1;
     if (d < radius) {
       const falloff = 1 - d / radius;
@@ -171,53 +175,58 @@ export function explode(physics, x, y, radius = 170, power = 900) {
   }
 }
 
-/** Every simulated point exactly once: beam endpoints are shared between
- *  beams, so iterating bodies' point lists would integrate the same point
- *  several times a step (gravity applied once per body that holds it). */
+// Every simulated point exactly once: beam endpoints are shared between
+// beams, so iterating bodies' point lists would integrate the same point
+// several times a step (gravity applied once per body that holds it).
 export function allPoints(physics) {
   const seen = new Set();
   const out = [];
-  for (const p of physics.anchors) {
-    if (!seen.has(p)) { seen.add(p); out.push(p); }
-  }
-  for (const body of physics.bodies) {
-    for (const p of body.points) {
-      if (!seen.has(p)) { seen.add(p); out.push(p); }
+  const collect = (p) => {
+    if (!seen.has(p)) {
+      seen.add(p);
+      out.push(p);
     }
+  };
+  for (const p of physics.anchors) collect(p);
+  for (const body of physics.bodies) {
+    for (const p of body.points) collect(p);
   }
   return out;
 }
 
-function integrate(physics, dt) {
-  const g = physics.gravity * dt * dt;
-  const wind = physics.wind * dt * dt;
+// Verlet integration for one step. A buoyant point rises instead of
+// falling: its lift is a multiple of gravity pulling up, and heavy air
+// drag caps the rise to a gentle float. The lift is strong on purpose —
+// a balloon hauling a crate on a rope needs pull to spare — so the rise
+// speed itself is capped directly (px per step): strong when loaded,
+// still slow when free.
+function integratePoints(physics, dt) {
+  const grav = physics.gravity * dt * dt;
+  const gust = physics.wind * dt * dt;
   for (const p of allPoints(physics)) {
     if (p.pinned) continue;
-    // A buoyant point rises instead of falling: its lift is a multiple of
-    // gravity pulling up, and heavy air drag caps the rise to a gentle
-    // float. The lift is strong on purpose — a balloon hauling a crate on
-    // a rope needs pull to spare — so the rise speed itself is capped
-    // directly (px per step): strong when loaded, still slow when free.
-    const damp = p.buoyant ? BALLOON.damping : 0.995;
-    const lift = p.buoyant ? physics.gravity * BALLOON.lift * dt * dt : 0;
-    const vx = (p.x - p.px) * damp;
-    let vy = (p.y - p.py) * damp;
+    const drag = p.buoyant ? BALLOON.damping : 0.995;
+    const up = p.buoyant ? physics.gravity * BALLOON.lift * dt * dt : 0;
+    const vx = drag * (p.x - p.px);
+    let vy = drag * (p.y - p.py);
     if (p.buoyant && vy < -BALLOON.rise) vy = -BALLOON.rise;
-    p.px = p.x; p.py = p.y;
-    p.x += vx + wind;
-    p.y += vy + g - lift;
+    p.px = p.x;
+    p.py = p.y;
+    p.x += vx + gust;
+    p.y += vy + grav - up;
   }
 }
 
-/** One constraint pass: pull every link back toward its rest length,
- *  tracking strain and fatigue. A link breaks instantly past its snap
- *  strain, or when its health runs out after being held over the fatigue
- *  strain — whichever comes first. */
-function satisfyLinks(physics) {
+// One constraint pass: pull every link back toward its rest length,
+// tracking strain and fatigue. A link breaks instantly past its snap
+// strain, or when its health runs out after being held over the fatigue
+// strain — whichever comes first.
+function solveLinks(physics) {
   for (const link of physics.links) {
     if (link.broken) continue;
     const { a, b } = link;
-    let dx = b.x - a.x, dy = b.y - a.y;
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
     const d = Math.hypot(dx, dy);
     // Coincident points have no direction to correct along; skip them.
     if (d < 1) continue;
@@ -237,10 +246,10 @@ function satisfyLinks(physics) {
     b.x -= dx * (wb / sum) * 2;
     b.y -= dy * (wb / sum) * 2;
     // Fatigue: holding a link over its strain limit drains its health.
-    const over = link.strain - FATIGUE_STRAIN;
+    const over = link.strain - WEAR_LIMIT;
     if (over > 0) link.health -= over * 0.03;
-    const limit = SNAP_STRAIN[link.kind];
-    if ((limit !== undefined && link.strain > limit) || link.health <= 0) {
+    const cap = SNAP_LIMIT[link.kind];
+    if ((cap !== undefined && link.strain > cap) || link.health <= 0) {
       link.broken = true;
       physics.snapped.push({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2, kind: link.kind });
     }
@@ -249,19 +258,19 @@ function satisfyLinks(physics) {
   for (const body of physics.bodies) body.links = body.links.filter((l) => !l.broken);
 }
 
-/** Settle one point onto a flat surface at height `topY` (ground or a
- *  cliff top). Bouncy points rebound with restitution and report the hit;
- *  structural points grip, killing their velocity on contact — that grip is
- *  friction, and it is what keeps a tower standing when one foot is pinned
- *  to a peg, instead of the free foot sliding away. */
-function settleOnSurface(physics, p, topY, recordImpacts) {
+// Settle one point onto a flat surface at height `topY` (ground or a
+// cliff top). Bouncy points rebound with restitution and report the hit;
+// structural points grip, killing their velocity on contact — that grip
+// is friction, and it is what keeps a tower standing when one foot is
+// pinned to a peg, instead of the free foot sliding away.
+function landOnSurface(physics, p, topY, recordImpacts) {
   const r = p.radius || 2;
   if (p.y + r <= topY) return;
   const vy = p.y - p.py;
   p.y = topY - r;
-  if (p.bouncy && vy > BOUNCE_SPEED) {
-    p.py = p.y + vy * RESTITUTION;
-    p.px = p.x - (p.x - p.px) * 0.985;
+  if (p.bouncy && vy > HIT_FLOOR) {
+    p.py = p.y + BOUNCE * vy;
+    p.px = p.x - 0.985 * (p.x - p.px);
     if (recordImpacts) physics.impacts.push({ x: p.x, y: p.y + r, mag: vy });
   } else {
     // Clamping a point also resets its previous position on that axis, so
@@ -271,37 +280,54 @@ function settleOnSurface(physics, p, topY, recordImpacts) {
   }
 }
 
-/** Bucket points into a uniform grid so each point only tests neighbours. */
-function hashPoints(points) {
+// Bucket points into a uniform grid so each point only tests neighbours.
+function bucketPoints(points) {
   const grid = new Map();
   for (const p of points) {
-    const key = `${Math.floor(p.x / CELL)},${Math.floor(p.y / CELL)}`;
+    const key = `${Math.floor(p.x / GRID)},${Math.floor(p.y / GRID)}`;
     let cell = grid.get(key);
-    if (!cell) { cell = []; grid.set(key, cell); }
+    if (!cell) {
+      cell = [];
+      grid.set(key, cell);
+    }
     cell.push(p);
   }
   return grid;
 }
 
-function collidePoints(physics, recordImpacts) {
+function collideAll(physics, recordImpacts) {
   const points = allPoints(physics);
   // Ground, walls and the two cliffs that frame the bridge gap.
   for (const p of points) {
     if (p.pinned) continue;
     const r = p.radius || 2;
-    settleOnSurface(physics, p, FIELD.groundY, recordImpacts);
-    if (p.x - r < 0) { p.x = r; p.px = p.x; }
-    if (p.x + r > FIELD.width) { p.x = FIELD.width - r; p.px = p.x; }
-    if (p.y - r < 0) { p.y = r; p.py = p.y; }
+    landOnSurface(physics, p, FIELD.groundY, recordImpacts);
+    if (p.x - r < 0) {
+      p.x = r;
+      p.px = p.x;
+    }
+    if (p.x + r > FIELD.width) {
+      p.x = FIELD.width - r;
+      p.px = p.x;
+    }
+    if (p.y - r < 0) {
+      p.y = r;
+      p.py = p.y;
+    }
     // Cliff tops: solid ledges at the gap edges. A point arriving from
     // above lands on top; one genuinely inside is pushed out sideways.
     for (const cliff of physics.cliffs || []) {
       if (p.x > cliff.x && p.x < cliff.x + cliff.w && p.y + r > cliff.y && p.y - r < cliff.y + cliff.h) {
         if (p.py + r <= cliff.y + 8) {
-          settleOnSurface(physics, p, cliff.y, recordImpacts);
+          landOnSurface(physics, p, cliff.y, recordImpacts);
           if (r <= 2) p.px = p.x;
-        } else if (p.x - cliff.x < cliff.w / 2) { p.x = cliff.x - r; p.px = p.x; }
-        else { p.x = cliff.x + cliff.w + r; p.px = p.x; }
+        } else if (p.x - cliff.x < cliff.w / 2) {
+          p.x = cliff.x - r;
+          p.px = p.x;
+        } else {
+          p.x = cliff.x + cliff.w + r;
+          p.px = p.x;
+        }
       }
     }
   }
@@ -311,43 +337,67 @@ function collidePoints(physics, recordImpacts) {
   // their owning bodies' centres — the upper box's corner is pushed up, the
   // lower box's corner down. A guessed direction would be a coin flip and
   // would push the stack into itself.
-  const owners = new Map();
+  const hosts = new Map();
   for (const body of physics.bodies) {
     for (const p of body.points) {
-      if (!owners.has(p)) owners.set(p, []);
-      owners.get(p).push(body);
+      if (!hosts.has(p)) hosts.set(p, []);
+      hosts.get(p).push(body);
     }
   }
-  const centreOf = (p) => {
-    const list = owners.get(p) || [];
+  const meanCentre = (p) => {
+    const list = hosts.get(p) || [];
     if (!list.length) return { x: p.x, y: p.y };
-    let x = 0, y = 0;
-    for (const b of list) { const c = bodyCentre(b); x += c.x; y += c.y; }
+    let x = 0;
+    let y = 0;
+    for (const b of list) {
+      const c = bodyCentre(b);
+      x += c.x;
+      y += c.y;
+    }
     return { x: x / list.length, y: y / list.length };
   };
-  const grid = hashPoints(points);
-  const separate = (a, b) => {
+  const grid = bucketPoints(points);
+  const pushApart = (a, b) => {
     if (a.pinned && b.pinned) return;
-    const ra = a.radius || 2, rb = b.radius || 2;
-    const dx = b.x - a.x, dy = b.y - a.y;
+    const ra = a.radius || 2;
+    const rb = b.radius || 2;
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
     const d = Math.hypot(dx, dy);
     const min = ra + rb;
     if (d >= min) return;
-    let nx, ny;
-    if (d >= 0.5) { nx = dx / d; ny = dy / d; }
-    else {
-      const ca = centreOf(a), cb = centreOf(b);
-      const cdx = cb.x - ca.x, cdy = cb.y - ca.y;
+    let nx;
+    let ny;
+    if (d >= 0.5) {
+      nx = dx / d;
+      ny = dy / d;
+    } else {
+      const ca = meanCentre(a);
+      const cb = meanCentre(b);
+      const cdx = cb.x - ca.x;
+      const cdy = cb.y - ca.y;
       const cd = Math.hypot(cdx, cdy);
-      if (cd >= 0.5) { nx = cdx / cd; ny = cdy / cd; }
-      else { nx = 0; ny = a.py <= b.py ? 1 : -1; }
+      if (cd >= 0.5) {
+        nx = cdx / cd;
+        ny = cdy / cd;
+      } else {
+        nx = 0;
+        ny = a.py <= b.py ? 1 : -1;
+      }
     }
-    const push = (min - d) * 0.5;
-    if (!a.pinned) { a.x -= nx * push; a.y -= ny * push; }
-    if (!b.pinned) { b.x += nx * push; b.y += ny * push; }
+    const push = 0.5 * (min - d);
+    if (!a.pinned) {
+      a.x -= nx * push;
+      a.y -= ny * push;
+    }
+    if (!b.pinned) {
+      b.x += nx * push;
+      b.y += ny * push;
+    }
   };
   for (const a of points) {
-    const cx = Math.floor(a.x / CELL), cy = Math.floor(a.y / CELL);
+    const cx = Math.floor(a.x / GRID);
+    const cy = Math.floor(a.y / GRID);
     for (let ox = -1; ox <= 1; ox += 1) {
       for (let oy = -1; oy <= 1; oy += 1) {
         const cell = grid.get(`${cx + ox},${cy + oy}`);
@@ -355,7 +405,7 @@ function collidePoints(physics, recordImpacts) {
         for (const b of cell) {
           // Only handle each pair once, in id order.
           if (b.id <= a.id) continue;
-          separate(a, b);
+          pushApart(a, b);
         }
       }
     }
@@ -367,25 +417,25 @@ function collidePoints(physics, recordImpacts) {
   // roll across a bridge on its joints, so point-to-point contact is enough.)
 }
 
-/** Advance the world one fixed step. Impacts are recorded on the first
- *  solver pass only, so one hard landing reports once instead of twelve
- *  times. */
+// Advance the world one fixed step. Impacts are recorded on the first
+// solver pass only, so one hard landing reports once instead of twelve
+// times.
 export function stepPhysics(physics, dt) {
   if (physics.paused) return;
   physics.time += dt;
   physics.impacts = [];
   physics.snapped = [];
-  integrate(physics, dt);
+  integratePoints(physics, dt);
   for (let i = 0; i < ITERATIONS; i += 1) {
-    satisfyLinks(physics);
-    collidePoints(physics, i === 0);
+    solveLinks(physics);
+    collideAll(physics, i === 0);
   }
   for (const blast of physics.blasts) blast.age += dt;
   physics.blasts = physics.blasts.filter((b) => b.age < b.maxAge);
   physics.wind *= 0.94;
 }
 
-/** Highest point any built part reaches (smaller y = taller). */
+// Highest point any built part reaches (smaller y = taller).
 export function highestBuiltY(physics) {
   let top = FIELD.groundY;
   for (const body of physics.bodies) {
@@ -394,8 +444,8 @@ export function highestBuiltY(physics) {
   return top;
 }
 
-/** Highest point any beam or plank reaches: the tower goal counts built
- *  structure, not a crate or a ball flung into the air by a blast. */
+// Highest point any beam or plank reaches: the tower goal counts built
+// structure, not a crate or a ball flung into the air by a blast.
 export function highestBeamY(physics) {
   let top = FIELD.groundY;
   for (const body of physics.bodies) {
@@ -405,14 +455,17 @@ export function highestBeamY(physics) {
   return top;
 }
 
-/** Centre of a body, for labels and grabbing. */
+// Centre of a body, for labels and grabbing.
 export function bodyCentre(body) {
-  let x = 0, y = 0;
-  for (const p of body.points) { x += p.x; y += p.y; }
+  let x = 0;
+  let y = 0;
+  for (const p of body.points) {
+    x += p.x; y += p.y;
+  }
   return { x: x / body.points.length, y: y / body.points.length };
 }
 
-/** The body whose shape contains (x, y), if any. */
+// The body whose shape contains (x, y), if any.
 export function bodyAt(physics, x, y) {
   for (let i = physics.bodies.length - 1; i >= 0; i -= 1) {
     const body = physics.bodies[i];
@@ -424,24 +477,32 @@ export function bodyAt(physics, x, y) {
       if (Math.abs(x - c.x) < body.w / 2 + 6 && Math.abs(y - c.y) < body.h / 2 + 6) return body;
     } else {
       const [a, b] = body.points;
-      const dx = b.x - a.x, dy = b.y - a.y;
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
       const len2 = dx * dx + dy * dy || 1;
       const t = Math.max(0, Math.min(1, ((x - a.x) * dx + (y - a.y) * dy) / len2));
-      const px = a.x + dx * t, py = a.y + dy * t;
+      const px = a.x + dx * t;
+      const py = a.y + dy * t;
       if (Math.hypot(x - px, y - py) <= (body.width || 7) / 2 + 8) return body;
     }
   }
   return null;
 }
 
-/** Nearest free point (or anchor peg) within `radius` of (x, y). */
+// Nearest free point (or anchor peg) within `radius` of (x, y).
 export function nearestPoint(physics, x, y, radius = 26) {
-  let best = null, bestD = radius;
+  let best = null;
+  let bestD = radius;
   const consider = (p) => {
     const d = Math.hypot(p.x - x, p.y - y);
-    if (d < bestD) { bestD = d; best = p; }
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
   };
   for (const p of physics.anchors) consider(p);
-  for (const body of physics.bodies) for (const p of body.points) consider(p);
+  for (const body of physics.bodies) {
+    for (const p of body.points) consider(p);
+  }
   return best;
 }

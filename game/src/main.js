@@ -1,7 +1,7 @@
-// Tumbleworks — the entry point, revised: boots the world, runs the
-// fixed-step loop, plays sounds for what the simulation reports (a crack
-// when a beam snaps, a chime when a goal lands), and takes deterministic
-// screenshots when ?shot=<name> is given.
+// Tumbleworks — the entry point: boots the world, runs the fixed-step
+// loop, plays sounds for what the simulation reports (a crack when a beam
+// snaps, a chime when a goal lands), and takes deterministic screenshots
+// when ?shot=<name> is given.
 
 import { STEP } from './config.js';
 import { createWorld, stepWorld } from './world.js';
@@ -17,12 +17,12 @@ const params = new URLSearchParams(location.search);
 const shotName = params.get('shot');
 const seed = Number(params.get('seed') || '20261129');
 
-function resize() {
+function fitCanvas() {
   canvas.width = window.innerWidth;
   canvas.height = window.innerHeight;
 }
-window.addEventListener('resize', resize);
-resize();
+window.addEventListener('resize', fitCanvas);
+fitCanvas();
 
 const world = createWorld(seed);
 let screen = SCREEN_TITLE;
@@ -31,22 +31,25 @@ let last = performance.now();
 let acc = 0;
 let goalsSeen = 0;
 
-/** Sounds for what just happened in the simulation: snaps crack, a newly
- *  finished goal chimes. Called after each batch of world steps. */
-function playEvents() {
+// Sounds for what just happened in the simulation: snaps crack, a newly
+// finished goal chimes. Called after each batch of world steps.
+function soundEvents() {
   if (world.physics.snapped.length > 0) playSnap();
   const done = Object.values(world.goalsDone).filter(Boolean).length;
   if (done > goalsSeen) playGoal();
   goalsSeen = done;
 }
 
-function frame(now) {
+function tick(now) {
   const dt = Math.min(0.1, (now - last) / 1000);
   last = now;
   if (screen !== SCREEN_TITLE) {
     acc += dt;
-    while (acc >= STEP) { stepWorld(world, STEP); acc -= STEP; }
-    playEvents();
+    while (acc >= STEP) {
+      stepWorld(world, STEP);
+      acc -= STEP;
+    }
+    soundEvents();
   }
   renderWorld(ctx, canvas, world, screen, mouse);
   if (screen === SCREEN_PLAY) {
@@ -54,7 +57,7 @@ function frame(now) {
     status.textContent = `Score ${world.score} (best ${world.best}). ${done} of 3 goals done, `
       + `${world.stats.parts} parts built, budget ${world.spent}.`;
   }
-  requestAnimationFrame(frame);
+  requestAnimationFrame(tick);
 }
 
 if (shotName) {
@@ -62,9 +65,9 @@ if (shotName) {
   // steps, draw one frame and stop — the same seed always gives the same shot.
   const staged = stageShot(shotName, world);
   screen = staged.screen;
-  const steps = Math.round(staged.seconds / STEP);
-  for (let i = 0; i < steps; i += 1) stepWorld(world, STEP);
-  resize();
+  const total = Math.round(staged.seconds / STEP);
+  for (let i = 0; i < total; i += 1) stepWorld(world, STEP);
+  fitCanvas();
   renderWorld(ctx, canvas, world, screen, mouse);
   // Paint once more on the next animation frame so the compositor picks up
   // the canvas content before a headless screenshot is taken.
@@ -72,5 +75,5 @@ if (shotName) {
   document.title = `Tumbleworks — ${shotName}`;
 } else {
   mouse = attachInput(canvas, world, () => { screen = SCREEN_PLAY; });
-  requestAnimationFrame(frame);
+  requestAnimationFrame(tick);
 }

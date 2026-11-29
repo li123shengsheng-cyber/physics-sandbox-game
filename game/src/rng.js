@@ -1,21 +1,24 @@
-// Tumbleworks — a tiny deterministic random-number generator (mulberry32),
-// so a seeded scene always plays out the same way.
+// Tumbleworks — a small deterministic random source (mulberry32), so a
+// scene built from a seed always plays out the same way twice. The whole
+// game leans on this: particles, screen shake and the castle layout all
+// draw from it, which is what makes the screenshots reproducible.
 export function makeRng(seed) {
-  let a = seed >>> 0;
+  let state = seed >>> 0;
   return function next() {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    state |= 0;
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), 1 | state);
+    mixed = (mixed + Math.imul(mixed ^ (mixed >>> 7), 61 | mixed)) ^ mixed;
+    return ((mixed ^ (mixed >>> 14)) >>> 0) / 4294967296;
   };
 }
 
-/** Pick a value in [min, max) from a rng function. */
+// A value in [min, max) drawn from a rng function.
 export function range(rng, min, max) {
-  return min + rng() * (max - min);
+  return min + (max - min) * rng();
 }
 
-/** Pick an integer in [min, max] from a rng function. */
+// A whole number in [min, max] drawn from a rng function.
 export function intRange(rng, min, max) {
-  return min + Math.floor(rng() * (max - min + 1));
+  return min + Math.floor((max - min + 1) * rng());
 }

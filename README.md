@@ -4,39 +4,41 @@
 [![rank](https://make.fun/badge/best-physics-sandbox-game-20261129-0300/li123shengsheng-cyber/physics-sandbox-game/rank.svg)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-physics-sandbox-game-20261129-0300)
 [![reward](https://make.fun/badge/best-physics-sandbox-game-20261129-0300/li123shengsheng-cyber/physics-sandbox-game/reward.svg)](https://make.fun/bounty/best-physics-sandbox-game-20261129-0300?utm_source=github&utm_medium=readme&utm_campaign=best-physics-sandbox-game-20261129-0300)
 
-A complete, original 2D physics sandbox game that plays offline in a desktop
-browser from static files. No libraries, no network requests, no build step:
-open `game/index.html` (or `node serve.ts` and visit http://localhost:8080).
+A self-contained 2D physics sandbox that runs offline in a desktop browser
+from plain static files. No libraries, no network requests, no build step:
+open `game/index.html` directly, or run `node serve.ts` and visit
+http://localhost:8080.
 
-## How to play
+## Playing
 
-Drag beams and planks to build towers and bridges, drop steel balls, rolling
-wheels, wooden crates and floating balloons on them, tie parts together with
-springs and rope, then smash it all with the Boom tool. Twelve tools on the
-toolbar (keys 1–9, 0, E for erase and W for the wheel), a budget of 120, and
-three goals worth chasing:
+Build with beams and planks, drop steel balls, rolling wheels, wooden
+crates and floating balloons onto your builds, tie parts together with
+springs and rope, then smash the lot with the Boom tool. The toolbar holds
+twelve tools (keys 1–9, 0, E for erase, W for the wheel), you have a budget
+of 120 to spend, and there are three goals to chase:
 
 1. **Tower** — build above the ★ star line.
 2. **Bridge** — span the gap between the two cliffs.
 3. **Castle** — knock every block of the little castle down.
 
 Space pauses, `C` clears your build, `U` undoes the last part (and refunds
-it), `G` flips gravity, right-click erases a part, `Esc` cancels a drag, and
-`H` opens the help overlay with every tool, key and goal hint. A balloon
-dropped over a crate ties itself on and floats the crate up — float one over
-the castle wall. Parts under strain glow orange and snap — held past their
-limit, they fatigue and crack first, with a sound and a puff of wood chips. Balls and
-wheels bounce and kick up dust where they land hard. Particles are capped
-so a long demolition never slows the game down. Sounds are synthesised live
-with the Web Audio API — there are no audio files.
+it), `G` flips gravity, right-click erases a part, `Esc` cancels a drag,
+and `H` opens the help overlay with every tool, key and goal hint. Drop a
+balloon over a crate and it ties itself on and floats the crate up — float
+one over the castle wall. Parts under strain glow orange and snap; held
+past their limit, they fatigue and crack first, with a sound and a puff of
+wood chips. Balls and wheels bounce and kick up dust where they land hard.
+Particles are capped so a long demolition never slows the game down, and
+every sound is synthesised live with the Web Audio API — there are no audio
+files.
 
-## The physics
+## How it works
 
-Verlet points and distance constraints, solved 12 times a step. Collision
-runs over a spatial hash (a uniform grid, so busy scenes stay fast), round
-things rebound with restitution, and links carry health that drains while
-they are over-strained. The castle is a cross-braced truss of invisible
-box links, so it stands perfectly still until you hit it.
+Verlet points tied by distance constraints, solved 12 times a step.
+Collision runs over a spatial hash — a uniform grid, so busy scenes stay
+fast — round things rebound with restitution, and links carry health that
+drains while they are over-strained. The castle is a cross-braced truss of
+invisible box links, so it stands perfectly still until you hit it.
 
 ## Files
 
@@ -56,11 +58,11 @@ box links, so it stands perfectly still until you hit it.
 
 ## Screenshots
 
-Taken headlessly in Chrome from the game's own `?shot=` scenes, same seed
-every time: `1-cover.jpg` (tower + bridge + wheel + castle mid-action),
-`2-tower.jpg` (a tower reaching the star line), `3-bridge.jpg` (a wheel
-rolling over a bridge spanning the gap), `4-castle.jpg` (the castle being
-blasted apart).
+Rendered headlessly in Chrome from the game's own `?shot=` scenes, with
+the same seed every time: `1-cover.jpg` (tower + bridge + wheel + castle
+mid-action), `2-tower.jpg` (a tower reaching the star line),
+`3-bridge.jpg` (a wheel rolling over a bridge spanning the gap),
+`4-castle.jpg` (the castle being blasted apart).
 
 ## Verify
 

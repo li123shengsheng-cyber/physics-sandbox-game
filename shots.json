@@ -1,1 +1,6 @@
-[{"name":"1-cover.jpg","query":"?shot=cover&seed=1"},{"name":"2-tower.jpg","query":"?shot=tower&seed=1"},{"name":"3-bridge.jpg","query":"?shot=bridge&seed=1"},{"name":"4-castle.jpg","query":"?shot=castle&seed=1"}]
+[
+  { "name": "1-cover.jpg", "query": "?shot=cover&seed=1" },
+  { "name": "2-tower.jpg", "query": "?shot=tower&seed=1" },
+  { "name": "3-bridge.jpg", "query": "?shot=bridge&seed=1" },
+  { "name": "4-castle.jpg", "query": "?shot=castle&seed=1" }
+]
