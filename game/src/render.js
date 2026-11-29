@@ -128,6 +128,41 @@ function drawBody(ctx, body) {
     ctx.beginPath(); ctx.arc(p.x - 5, p.y - 6, 4, 0, Math.PI * 2); ctx.fill();
     return;
   }
+  if (body.kind === 'balloon') {
+    const p = body.points[0];
+    // Envelope: a warm red balloon with a glossy highlight and a knot.
+    const grad = ctx.createRadialGradient(p.x - 8, p.y - 12, 3, p.x, p.y, body.radius + 6);
+    grad.addColorStop(0, '#ff9d8a');
+    grad.addColorStop(0.55, '#e5534b');
+    grad.addColorStop(1, '#a83226');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, body.radius, body.radius + 6, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(120, 30, 20, 0.6)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(255,255,255,0.65)';
+    ctx.beginPath(); ctx.ellipse(p.x - 9, p.y - 12, 6, 9, -0.4, 0, Math.PI * 2); ctx.fill();
+    // Knot and string: the string hangs loose below the envelope, ready
+    // for a rope tie — it is drawn, not simulated, so it never snags. A
+    // balloon already tied to a crate shows only a short tail, since the
+    // rope links themselves draw the lines down to the crate.
+    ctx.fillStyle = '#a83226';
+    ctx.beginPath();
+    ctx.moveTo(p.x - 6, p.y + body.radius + 4);
+    ctx.lineTo(p.x + 6, p.y + body.radius + 4);
+    ctx.lineTo(p.x, p.y + body.radius + 12);
+    ctx.closePath(); ctx.fill();
+    const tail = body.links.length > 0 ? 14 : 38;
+    ctx.strokeStyle = '#e8dcc0';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(p.x, p.y + body.radius + 12);
+    ctx.quadraticCurveTo(p.x + 7, p.y + body.radius + 12 + tail / 2, p.x - 2, p.y + body.radius + 12 + tail);
+    ctx.stroke();
+    return;
+  }
   if (body.kind === 'wheel') {
     const hub = body.points[0];
     const rim = body.points.slice(1);
@@ -295,6 +330,53 @@ function drawToolbar(ctx, world, mouse) {
   }
 }
 
+/** The help overlay (H): every tool with its key and cost, the other keys,
+ *  and a hint for each of the three goals. Drawn only while open. */
+function drawHelp(ctx, world) {
+  const w = 560, rowH = 26;
+  const h = 64 + TOOLS.length * rowH + 5 * 24 + 46;
+  const x = (FIELD.width - w) / 2, y = (FIELD.height - h) / 2;
+  ctx.fillStyle = 'rgba(10, 18, 30, 0.72)';
+  ctx.fillRect(0, 0, FIELD.width, FIELD.height);
+  ctx.fillStyle = PALETTE.panel;
+  roundRect(ctx, x, y, w, h, 12); ctx.fill();
+  ctx.strokeStyle = PALETTE.panelEdge; ctx.lineWidth = 2; ctx.stroke();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 22px system-ui, sans-serif';
+  ctx.fillText('HOW TO PLAY — press H to close', x + 20, y + 36);
+  ctx.font = '15px system-ui, sans-serif';
+  let cy = y + 64;
+  for (const tool of TOOLS) {
+    const cost = COSTS[tool.id];
+    ctx.fillStyle = PALETTE.accent;
+    ctx.font = 'bold 15px system-ui, sans-serif';
+    ctx.fillText(`[${tool.key}]`, x + 20, cy);
+    ctx.fillStyle = '#fff';
+    ctx.font = '15px system-ui, sans-serif';
+    ctx.fillText(`${tool.label} — ${tool.hint}`, x + 58, cy);
+    ctx.fillStyle = PALETTE.muted;
+    ctx.fillText(cost === undefined || cost === 0 ? 'free' : `cost ${cost}`, x + w - 62, cy);
+    cy += rowH;
+  }
+  cy += 8;
+  const keys = [
+    'Space — pause / resume',
+    'U — undo last part (refunds it)   •   C — clear everything',
+    'G — flip gravity   •   Right-click — erase a part   •   H — this help',
+  ];
+  const hints = [
+    'Goals: build a tower above the ★ star line, bridge the gap,',
+    'and knock every castle block down. A balloon tied with rope',
+    'to a crate lifts the crate — float one over the castle wall!',
+  ];
+  ctx.fillStyle = '#fff';
+  ctx.font = '15px system-ui, sans-serif';
+  for (const line of keys) { ctx.fillText(line, x + 20, cy); cy += 24; }
+  cy += 6;
+  ctx.fillStyle = PALETTE.accent;
+  for (const line of hints) { ctx.fillText(line, x + 20, cy); cy += 24; }
+}
+
 function drawPanel(ctx, world) {
   const x = 8, y = 68, w = 268;
   const done = Object.values(world.goalsDone).filter(Boolean).length;
@@ -360,6 +442,7 @@ export function renderWorld(ctx, canvas, world, screen, mouse) {
   drawParticles(ctx, world);
   drawToolbar(ctx, world, mouse);
   drawPanel(ctx, world);
+  if (world.helpOpen) drawHelp(ctx, world);
   if (screen === SCREEN_TITLE) {
     ctx.fillStyle = 'rgba(16,28,44,0.72)';
     ctx.fillRect(0, 0, FIELD.width, FIELD.height);
@@ -374,6 +457,7 @@ export function renderWorld(ctx, canvas, world, screen, mouse) {
     ctx.font = '19px system-ui, sans-serif';
     ctx.fillText('Drag beams to build towers and bridges — roll wheels across them, then smash them.', FIELD.width / 2, 350);
     ctx.fillText('Finish all 3 goals: reach the star line, span the gap, knock down the castle.', FIELD.width / 2, 382);
+    ctx.fillText('Press H anytime for help — every tool, key and goal hint.', FIELD.width / 2, 414);
     ctx.font = 'bold 22px system-ui, sans-serif';
     ctx.fillStyle = PALETTE.good;
     ctx.fillText('Click anywhere to start building', FIELD.width / 2, 440);

@@ -9,7 +9,7 @@
 
 import { FIELD, STEP } from './config.js';
 import { GAP, STAR_Y, CASTLE, createWorld, pressAt, releaseAt, setTool } from './world.js';
-import { addBody, explode, makeBall, makeBox, makeWheel } from './physics.js';
+import { addBody, explode, makeBall, makeBalloon, makeBox, makeRope, makeWheel } from './physics.js';
 import { SCREEN_PLAY } from './render.js';
 
 /** Lay a beam between two points, as if the player dragged it. */
@@ -95,6 +95,30 @@ function collapseCastle(world) {
   addBody(world.physics, makeBall(CASTLE.x - 180, 340, 13, 2));
 }
 
+/** The balloon lift: a crate on the ground left of the castle, a balloon
+ *  above it tied on with a rope. The balloon floats up and hauls the crate
+ *  over the castle wall — the crate ends up hanging high above the fort,
+ *  higher than any block in it. */
+function liftBalloon(world) {
+  const crate = makeBox(880, FIELD.groundY - 26, 52, 52, 2);
+  addBody(world.physics, crate);
+  const balloon = makeBalloon(880, 420);
+  addBody(world.physics, balloon);
+  // Tie the balloon to the crate's top corners with two ropes: one rope
+  // alone lets the crate swing and twist, two hold it level as it rises.
+  // The ropes live on the balloon body, matching the auto-tie in world.js,
+  // so undo and erase take them away with the balloon.
+  for (const corner of [crate.points[0], crate.points[1]]) {
+    const rope = makeRope(balloon.points[0], corner);
+    world.physics.links.push(rope);
+    balloon.links.push(rope);
+  }
+  // A second balloon, untied, drifting up on the left for scale — it
+  // starts near the ground so it is still mid-sky, fully visible, when
+  // the frame is taken at 1.5 s.
+  addBody(world.physics, makeBalloon(300, 620));
+}
+
 /**
  * Set `world` to the named scene and return the screen to draw over it plus
  * how many seconds of real simulation the caller should run before the
@@ -114,6 +138,13 @@ export function stageShot(name, world) {
   if (name === 'castle') {
     collapseCastle(world);
     return { screen: SCREEN_PLAY, seconds: 2, best: 0 };
+  }
+  if (name === 'balloon') {
+    liftBalloon(world);
+    // 1.5 s: the crate is already above the castle wall and the tied
+    // balloon is still mid-sky and fully visible — any longer and both
+    // balloons are pressed against the ceiling behind the toolbar.
+    return { screen: SCREEN_PLAY, seconds: 1.5, best: 0 };
   }
   // Cover: everything at once — tower, bridge, a wheel rolling over the
   // deck, and the castle under attack. The loose ball drops onto the right

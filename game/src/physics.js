@@ -13,7 +13,7 @@
 // things also bounce now: balls and wheel rims rebound off the ground with
 // restitution and kick up dust, while structural points still grip.
 
-import { FIELD, GRAVITY, ITERATIONS } from './config.js';
+import { BALLOON, FIELD, GRAVITY, ITERATIONS } from './config.js';
 
 let nextPointId = 1;
 let nextLinkId = 1;
@@ -76,6 +76,16 @@ export function makeBeam(x1, y1, x2, y2, width = 7, mass = 1) {
   a.radius = 2; b.radius = 2;
   const links = [makeLink(a, b, 1, width > 10 ? 'plank' : 'beam')];
   return { kind: width > 10 ? 'plank' : 'beam', points: [a, b], links, width, mass };
+}
+
+/** A balloon: one light, buoyant point with a wide envelope. It floats up
+ *  on its own, and tied with a rope to a crate it can lift the crate too —
+ *  the lift is strong enough for one crate, not for a whole tower. */
+export function makeBalloon(x, y, radius = BALLOON.radius, mass = 0.6) {
+  const p = makePoint(x, y, mass);
+  p.radius = radius;
+  p.buoyant = true;
+  return { kind: 'balloon', points: [p], links: [], radius, mass };
 }
 
 /** A wheel: a hub with eight rim points, an octagonal tyre and spokes.
@@ -183,11 +193,19 @@ function integrate(physics, dt) {
   const wind = physics.wind * dt * dt;
   for (const p of allPoints(physics)) {
     if (p.pinned) continue;
-    const vx = (p.x - p.px) * 0.995;
-    const vy = (p.y - p.py) * 0.995;
+    // A buoyant point rises instead of falling: its lift is a multiple of
+    // gravity pulling up, and heavy air drag caps the rise to a gentle
+    // float. The lift is strong on purpose — a balloon hauling a crate on
+    // a rope needs pull to spare — so the rise speed itself is capped
+    // directly (px per step): strong when loaded, still slow when free.
+    const damp = p.buoyant ? BALLOON.damping : 0.995;
+    const lift = p.buoyant ? physics.gravity * BALLOON.lift * dt * dt : 0;
+    const vx = (p.x - p.px) * damp;
+    let vy = (p.y - p.py) * damp;
+    if (p.buoyant && vy < -BALLOON.rise) vy = -BALLOON.rise;
     p.px = p.x; p.py = p.y;
     p.x += vx + wind;
-    p.y += vy + g;
+    p.y += vy + g - lift;
   }
 }
 
@@ -398,7 +416,7 @@ export function bodyCentre(body) {
 export function bodyAt(physics, x, y) {
   for (let i = physics.bodies.length - 1; i >= 0; i -= 1) {
     const body = physics.bodies[i];
-    if (body.kind === 'ball' || body.kind === 'wheel') {
+    if (body.kind === 'ball' || body.kind === 'wheel' || body.kind === 'balloon') {
       const p = body.points[0];
       if (Math.hypot(x - p.x, y - p.y) <= body.radius + 6) return body;
     } else if (body.kind === 'box') {

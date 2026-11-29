@@ -34,6 +34,9 @@ export function attachInput(canvas, world, onFirstClick) {
     const p = toField(canvas, e.clientX, e.clientY);
     mouse.x = p.x; mouse.y = p.y; mouse.down = true;
     if (!started) { started = true; onFirstClick(); return; }
+    // A click while the help overlay is open just closes the help, so the
+    // player never places a part by accident while reading it.
+    if (world.helpOpen) { world.helpOpen = false; return; }
     // Right button: quick-erase the part under the cursor.
     if (e.button === 2) { eraseAt(world, p.x, p.y); return; }
     // Toolbar clicks pick a tool.
@@ -42,7 +45,7 @@ export function attachInput(canvas, world, onFirstClick) {
       if (hit) { setTool(world, hit); return; }
     }
     pressAt(world, p.x, p.y);
-    if (world.tool === 'ball' || world.tool === 'box' || world.tool === 'wheel') playPlace();
+    if (world.tool === 'ball' || world.tool === 'box' || world.tool === 'wheel' || world.tool === 'balloon') playPlace();
     if (world.tool === 'bomb') playBoom();
     canvas.setPointerCapture(e.pointerId);
   });
@@ -66,10 +69,12 @@ export function attachInput(canvas, world, onFirstClick) {
     const tool = TOOLS.find((t) => t.key === e.key.toLowerCase());
     if (tool) { setTool(world, tool.id); return; }
     if (e.key === ' ') { e.preventDefault(); togglePause(world); }
+    if (e.key === 'h' || e.key === 'H') { world.helpOpen = !world.helpOpen; return; }
     if (e.key === 'c' || e.key === 'C') clearBuilt(world);
     if (e.key === 'u' || e.key === 'U') undoLast(world);
     // Escape drops whatever drag or grab is in progress, no harm done.
     if (e.key === 'Escape') {
+      world.helpOpen = false;
       world.dragStart = null; world.dragCurrent = null; world.grabbed = null; world.windFrom = null;
     }
     if (e.key === 'g' || e.key === 'G') {

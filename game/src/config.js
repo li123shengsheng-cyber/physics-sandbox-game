@@ -12,6 +12,14 @@ export const ITERATIONS = 12;
 /** The wheel tool's shape: radius in pixels and rim points per wheel. */
 export const WHEEL = { radius: 18, spokes: 8 };
 
+/** The balloon tool's shape and lift: radius in pixels, how hard it pulls
+ *  up (as a multiple of gravity) and its extra air drag, which caps how
+ *  fast it rises so it floats up gently instead of rocketing to the ceiling.
+ *  The lift is deliberately strong — 6x gravity — so one balloon can haul a
+ *  crate up on a rope; `rise` caps the free rise speed (px per step) so
+ *  that strength still reads as a slow float, not a rocket. */
+export const BALLOON = { radius: 26, lift: 6.0, damping: 0.90, rise: 3.5 };
+
 /** Cap on live particles, so a long demolition never grows the list forever. */
 export const PARTICLE_MAX = 400;
 
@@ -24,12 +32,13 @@ export const TOOLS = [
   { id: 'rope', key: '6', label: 'Rope', hint: 'Drag to tie two points with rope' },
   { id: 'bomb', key: '7', label: 'Boom', hint: 'Click to blast everything nearby' },
   { id: 'grab', key: '8', label: 'Grab', hint: 'Drag any part around' },
-  { id: 'erase', key: '9', label: 'Erase', hint: 'Click a part to remove it' },
+  { id: 'balloon', key: '9', label: 'Balloon', hint: 'Click to drop a balloon that floats up' },
+  { id: 'erase', key: 'e', label: 'Erase', hint: 'Click a part to remove it' },
   { id: 'wind', key: '0', label: 'Wind', hint: 'Hold and drag to blow a gust' },
   { id: 'wheel', key: 'w', label: 'Wheel', hint: 'Click to drop a rolling wheel' },
 ];
 
-export const COSTS = { beam: 2, plank: 3, ball: 4, box: 6, spring: 2, rope: 1, bomb: 0, wheel: 5 };
+export const COSTS = { beam: 2, plank: 3, ball: 4, box: 6, spring: 2, rope: 1, bomb: 0, wheel: 5, balloon: 8 };
 export const BUDGET = 120;
 
 export const GOALS = [

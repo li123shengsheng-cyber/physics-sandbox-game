@@ -11,18 +11,21 @@ open `game/index.html` (or `node serve.ts` and visit http://localhost:8080).
 ## How to play
 
 Drag beams and planks to build towers and bridges, drop steel balls, rolling
-wheels and wooden crates on them, tie parts together with springs and rope,
-then smash it all with the Boom tool. Eleven tools on the toolbar (keys 1–0
-plus `W` for the wheel), a budget of 120, and three goals worth chasing:
+wheels, wooden crates and floating balloons on them, tie parts together with
+springs and rope, then smash it all with the Boom tool. Twelve tools on the
+toolbar (keys 1–9, 0, E for erase and W for the wheel), a budget of 120, and
+three goals worth chasing:
 
 1. **Tower** — build above the ★ star line.
 2. **Bridge** — span the gap between the two cliffs.
 3. **Castle** — knock every block of the little castle down.
 
 Space pauses, `C` clears your build, `U` undoes the last part (and refunds
-it), `G` flips gravity, right-click erases a part, `Esc` cancels a drag.
-Parts under strain glow orange and snap — held past their limit, they
-fatigue and crack first, with a sound and a puff of wood chips. Balls and
+it), `G` flips gravity, right-click erases a part, `Esc` cancels a drag, and
+`H` opens the help overlay with every tool, key and goal hint. A balloon
+dropped over a crate ties itself on and floats the crate up — float one over
+the castle wall. Parts under strain glow orange and snap — held past their
+limit, they fatigue and crack first, with a sound and a puff of wood chips. Balls and
 wheels bounce and kick up dust where they land hard. Particles are capped
 so a long demolition never slows the game down. Sounds are synthesised live
 with the Web Audio API — there are no audio files.

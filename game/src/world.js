@@ -15,7 +15,7 @@ import { BUDGET, COSTS, FIELD, GOALS, PARTICLE_MAX, STEP, WHEEL } from './config
 import { makeRng, range } from './rng.js';
 import {
   addAnchor, addBody, allPoints, bodyCentre, createPhysics, explode, highestBeamY,
-  makeBall, makeBeam, makeBox, makeLink, makeRope, makeSpring, makeWheel,
+  makeBall, makeBalloon, makeBeam, makeBox, makeLink, makeRope, makeSpring, makeWheel,
   nearestPoint, removeBody, bodyAt, stepPhysics,
 } from './physics.js';
 
@@ -58,7 +58,7 @@ export function createWorld(seed = 20261129) {
   const world = {
     physics, rng: makeRng(seed), seed,
     tool: 'beam', paused: false, spent: 0, score: 0,
-    message: '', messageAge: 0, best: 0,
+    message: '', messageAge: 0, best: 0, helpOpen: false,
     goalsDone: { tower: false, bridge: false, castle: false },
     castleBlocks: 0, castleFallen: 0,
     dragStart: null, dragCurrent: null, grabbed: null, windFrom: null,
@@ -250,6 +250,33 @@ export function pressAt(world, x, y) {
     place(world, wheel, null, 'wheel');
     return;
   }
+  if (tool === 'balloon') {
+    if (!canAfford(world, 'balloon')) return deny(world, 'Out of budget!');
+    const balloon = makeBalloon(x, y);
+    addBody(physics, balloon);
+    // Dropped right above a crate, the balloon ties itself on: two ropes
+    // to the crate's top corners, so one click lifts the crate instead of
+    // asking the player to rope it by hand. The ropes live on the balloon
+    // body, so undo and erase take them away with it.
+    const crate = physics.bodies.find((b) => {
+      if (b.kind !== 'box' || b.castle) return false;
+      const c = bodyCentre(b);
+      return Math.abs(c.x - x) < 90 && c.y > y && c.y - y < 280;
+    });
+    if (crate) {
+      for (const corner of [crate.points[0], crate.points[1]]) {
+        const rope = makeRope(balloon.points[0], corner);
+        physics.links.push(rope);
+        balloon.links.push(rope);
+      }
+      world.message = 'Balloon tied to the crate — up it goes!';
+    } else {
+      world.message = 'Balloon away! Drop one over a crate to lift it, or tie it with rope (6)';
+    }
+    place(world, balloon, null, 'balloon');
+    world.messageAge = 0;
+    return;
+  }
   if (tool === 'bomb') {
     explode(physics, x, y);
     world.stats.booms += 1;
@@ -343,7 +370,9 @@ function celebrate(world, text) {
  *  cliff to the right one without leaving the build? Points in the pit
  *  (below the cliff tops) do not count — debris that fell in is not a bridge. */
 function bridgeSpans(physics) {
-  const pts = allPoints(physics).filter((p) => p.y < FIELD.groundY + 12);
+  // Balloons never count as bridge deck: a balloon drifting over the gap
+  // is not a walkable path, even if it brushes a deck joint.
+  const pts = allPoints(physics).filter((p) => p.y < FIELD.groundY + 12 && !p.buoyant);
   const inSet = new Set(pts);
   const neighbours = new Map(pts.map((p) => [p, []]));
   for (const link of physics.links) {
